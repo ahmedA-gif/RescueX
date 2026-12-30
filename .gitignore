@@ -1,0 +1,15 @@
+.env
+.env.*
+!.env.example
+node_modules/
+dist/
+.venv/
+__pycache__/
+*.pyc
+.vercel/
+.DS_Store
+*.sqlite*
+.claude/settings.local.json
+tmp/
+experiments/.build/
+docs/report.html
