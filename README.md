@@ -106,7 +106,7 @@ Keys: space pauses, F switches the film camera, Escape closes menus.
 
 ## Performance
 
-Measured in Chrome at 1440×820 on an Intel MacBook Pro with a Radeon Pro 5500M: 36 to 46 fps on the High preset and about 30 fps on Cinematic. Resolution drops automatically if the frame rate falls.
+Measured at 1440×820 on an Intel MacBook Pro with a Radeon Pro 5500M: about 30 fps on the High preset during the tower fire, at full resolution. If the frame rate falls, the resolution is lowered, but only when a short trial shows that it helps. The Core preset in **Graphics** is lighter for slower machines.
 
 ## Deployment
 
