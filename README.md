@@ -86,6 +86,10 @@ Results go to `experiments/results/`: `runs.csv`, `agents.csv`, `summary.json`, 
 5. Open **Agents** to compare what one agent believes with the truth.
 6. Finish in **Analysis** with negotiation against the nearest-unit baseline.
 
+## Performance
+
+Measured in Chrome at 1440×820 on an Intel MacBook Pro with a Radeon Pro 5500M: 36 to 46 fps on the High preset and about 30 fps on Cinematic. Resolution drops automatically if the frame rate falls.
+
 ## Deployment
 
 The frontend and backend are separate Vercel projects. Set `VITE_API_BASE` when building the frontend, and `WEB_ORIGIN` and `NVIDIA_API_KEY` on the backend. On Vercel the backend's SQLite file is temporary, so each browser keeps its own run history.
