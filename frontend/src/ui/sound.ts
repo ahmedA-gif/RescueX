@@ -1,0 +1,19 @@
+import type { SimEvent } from '../sim/types';
+/** All sound is synthesised in the browser: no samples, nothing to download. It starts only after the first click. */
+class Sound {
+  private c: AudioContext | null = null; private out!: GainNode; private noise!: AudioBuffer; private rain!: GainNode; private fire!: GainNode; private siren!: GainNode; private rumble!: GainNode; on = true;
+  start() {
+    if (this.c || !this.on) { this.c?.resume(); return; } const A = window.AudioContext; if (!A) return; const c = this.c = new A(); this.out = c.createGain(); this.out.gain.value = 0.55; const lim = c.createDynamicsCompressor(); this.out.connect(lim).connect(c.destination);
+    this.noise = c.createBuffer(1, c.sampleRate * 3, c.sampleRate); const d = this.noise.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    const bed = (type: BiquadFilterType, f: number, q: number) => { const s = c.createBufferSource(); s.buffer = this.noise; s.loop = true; const b = c.createBiquadFilter(); b.type = type; b.frequency.value = f; b.Q.value = q; const g = c.createGain(); g.gain.value = 0; s.connect(b).connect(g).connect(this.out); s.start(); return g; };
+    this.rain = bed('highpass', 3800, 0.4); this.rain.gain.value = 0.022; this.fire = bed('bandpass', 420, 0.5); this.rumble = bed('lowpass', 75, 0.7);
+    const o = c.createOscillator(), l = c.createOscillator(), lg = c.createGain(), f = c.createBiquadFilter(); o.type = 'sawtooth'; o.frequency.value = 760; l.type = 'triangle'; l.frequency.value = 0.42; lg.gain.value = 300; l.connect(lg).connect(o.frequency); f.type = 'bandpass'; f.frequency.value = 1100; f.Q.value = 1.4; this.siren = c.createGain(); this.siren.gain.value = 0; o.connect(f).connect(this.siren).connect(this.out); o.start(); l.start();
+  }
+  set(on: boolean) { this.on = on; if (on) this.start(); if (this.c) this.out.gain.setTargetAtTime(on ? 0.55 : 0, this.c.currentTime, 0.08); }
+  /** Levels from 0 to 1, updated a few times a second. */
+  mix(fire: number, siren: number, water: number, playing: boolean) { if (!this.c) return; const t = this.c.currentTime, k = playing ? 1 : 0; this.fire.gain.setTargetAtTime(0.34 * fire * k, t, 0.5); this.siren.gain.setTargetAtTime(0.028 * siren * k, t, 0.5); this.rumble.gain.setTargetAtTime(0.55 * water * k, t, 0.8); }
+  private hit(f0: number, f1: number, secs: number, vol: number) { const c = this.c; if (!c || !this.on) return; const t = c.currentTime, s = c.createBufferSource(); s.buffer = this.noise; const b = c.createBiquadFilter(); b.type = 'lowpass'; b.frequency.setValueAtTime(f0, t); b.frequency.exponentialRampToValueAtTime(f1, t + secs); const g = c.createGain(); g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + secs); s.connect(b).connect(g).connect(this.out); s.start(t); s.stop(t + secs); const o = c.createOscillator(), h = c.createGain(); o.frequency.setValueAtTime(92, t); o.frequency.exponentialRampToValueAtTime(24, t + secs * 0.7); h.gain.setValueAtTime(vol * 0.9, t); h.gain.exponentialRampToValueAtTime(0.001, t + secs * 0.8); o.connect(h).connect(this.out); o.start(t); o.stop(t + secs); }
+  blip() { const c = this.c; if (!c || !this.on) return; const t = c.currentTime; for (const [f, d] of [[1180, 0], [1560, 0.055]]) { const o = c.createOscillator(), g = c.createGain(); o.frequency.value = f; g.gain.setValueAtTime(0.022, t + d); g.gain.exponentialRampToValueAtTime(0.0004, t + d + 0.05); o.connect(g).connect(this.out); o.start(t + d); o.stop(t + d + 0.06); } }
+  event(e: SimEvent) { switch (e.type) { case 'dam_breach': this.hit(900, 40, 6, 1); break; case 'quake': this.hit(260, 30, 8, 1); break; case 'building_collapsed': this.hit(1400, 60, 4.5, 0.9); break; case 'levee_failed': case 'road_collapsed': this.hit(900, 70, 2.6, 0.5); break; case 'emergency_occurred': if (e.data.kind === 'fire') this.hit(3200, 60, 3.4, 0.85); break; } }
+}
+export const sound = new Sound();

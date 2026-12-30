@@ -8,7 +8,7 @@ import { PARAMS } from './world';
 import type { Bid, Message, Role, Task, TaskKind } from './types';
 import { TPS } from './types';
 
-const KIND: Record<EmBelief['kind'], TaskKind> = { flood: 'rescue', medical: 'medical', handover: 'medical', fire: 'extinguish', substation: 'repair_substation', pump: 'power_pump', road: 'clear_road', hospital_fuel: 'refuel_hospital', tower_fuel: 'refuel_tower' };
+const KIND: Record<EmBelief['kind'], TaskKind> = { flood: 'rescue', medical: 'medical', handover: 'medical', fire: 'extinguish', substation: 'repair_substation', pump: 'power_pump', road: 'clear_road', hospital_fuel: 'refuel_hospital', tower_fuel: 'refuel_tower', rubble: 'dig' };
 /** Infrastructure dependency graph: which services fail when an asset fails. Weights are the share of critical service lost. */
 export const INFRA: Record<string, { to: string; w: number }[]> = {
   substation: [{ to: 'pumpA', w: 0.2 }, { to: 'pumpB', w: 0.2 }, { to: 'hospital', w: 0.3 }, { to: 'tower', w: 0.15 }, { to: 'east homes', w: 0.15 }],
@@ -33,9 +33,9 @@ export class CommanderMind {
   priority(t: Task, b: EmBelief) {
     const P = this.me.W.priority, age = (this.w.tick - t.created) / TPS;
     const lives = b.kind === 'hospital_fuel' ? 1 : Math.min(1, (b.people + 0.8 * b.injured) / 7) * (0.5 + 0.5 * b.confidence);
-    const urgency = b.kind === 'hospital_fuel' ? 1 - Math.min(1, this.left('hospital') / 230) : b.kind === 'tower_fuel' ? 1 - Math.min(1, this.left('tower') / 200) : { flood: 0.65, medical: 0.8, handover: 0.6, fire: 0.85, substation: 0.6, pump: 0.75, road: 0.2 }[b.kind as string] ?? 0.3;
+    const urgency = b.kind === 'hospital_fuel' ? 1 - Math.min(1, this.left('hospital') / 230) : b.kind === 'tower_fuel' ? 1 - Math.min(1, this.left('tower') / 200) : { flood: 0.65, medical: 0.8, handover: 0.6, fire: 0.85, rubble: 0.85, substation: 0.6, pump: 0.75, road: 0.2 }[b.kind as string] ?? 0.3;
     const cascade = b.asset && b.asset !== 'transfer' ? cascadeOf(b.asset) * (b.kind === 'fire' ? 0.9 : 1) : b.kind === 'road' ? (city.edges[b.ref!]?.bridge ? 0.4 : 0.12) : b.kind === 'fire' ? 0.25 : 0.05;
-    t.terms = { lives: P.lives * lives, urgency: P.urgency * urgency, cascade: P.cascade * cascade, waiting: P.waiting * Math.min(1, age / 180), advice: t.boost };
+    t.terms = { lives: P.lives * lives, urgency: P.urgency * urgency, cascade: P.cascade * cascade, waiting: P.waiting * Math.min(1, age / 180), advice: t.boost, ...(t.slot ? { support: -0.12 - 0.05 * t.slot } : {}) };
     return Math.min(1.2, Object.values(t.terms).reduce((a, x) => a + x, 0));
   }
   handle(m: Message) {
@@ -54,7 +54,7 @@ export class CommanderMind {
     if (c.closedAll) for (const q of this.tasks) if (c.closedAll.includes(q.emergency) && q.status !== 'done') this.close(q, 'mains power restored');
     if (c.hospitalFuel !== undefined) this.fuelAt.hospital = { v: c.hospitalFuel, tick: c.asOf }; if (c.towerFuel !== undefined) this.fuelAt.tower = { v: c.towerFuel, tick: c.asOf };
     if (m.performative === 'disconfirm' && c.closed) { const q = this.tasks.find(x => x.emergency === c.closed && x.status !== 'done'); if (q) this.close(q, 'report was out of date'); }
-    if (c.taskDone) { const q = this.tasks.find(x => x.id === c.taskDone); if (q) { q.status = 'done'; q.done = w.tick; q.lease = undefined; const b = me.ems.get(q.emergency); if (b && c.closed) b.closed = true; } return; }
+    if (c.taskDone) { const q = this.tasks.find(x => x.id === c.taskDone); if (q) { q.status = 'done'; q.done = w.tick; q.lease = undefined; const b = me.ems.get(q.emergency); if (b && c.closed) b.closed = true; if (b && c.patients) b.hold = true; if (b && q.kind === 'triage') b.hold = false; } return; }
     if (!t) return;
     switch (m.performative) {
       case 'propose': if (t.status === 'auction' && t.auction === m.conversationId && !t.bids.some(b => b.agent === m.sender)) t.bids.push({ agent: m.sender, msg: m.id, tick: w.tick, utility: c.utility, eta: c.etaSec, terms: c.terms, route: c.route ?? [], preempt: c.preempts }); break;
@@ -70,20 +70,24 @@ export class CommanderMind {
       } break;
     }
   }
-  private close(t: Task, why: string) { if (t.lease) this.me.say({ performative: 'cancel', topic: 'task.status', to: [t.lease.agent], content: { taskId: t.id, token: t.lease.token, reason: why } }); t.status = 'done'; t.done = this.w.tick; t.lease = undefined; this.w.emit('task_completed', { task: t.id, kind: t.kind, by: why }); }
+  private close(t: Task, why: string) { if (t.lease) this.me.say({ performative: 'cancel', topic: 'task.status', to: [t.lease.agent], content: { taskId: t.id, token: t.lease.token, reason: why } }); t.status = 'done'; t.done = this.w.tick; t.lease = undefined; if (['blaze', 'dig', 'triage'].includes(t.kind)) this.w.emit('support_stood_down', { task: t.id, kind: t.kind }); else this.w.emit('task_completed', { task: t.id, kind: t.kind, by: why }); }
   private report(b: EmBelief, m: Message, claimed?: string) {
     const w = this.w; if (!this.reported.has(b.id)) { this.reported.add(b.id); w.emit('emergency_reported', { id: b.id, by: m.sender, kind: b.kind }, this.me.id); if (b.kind === 'substation') { this.mainsOff = w.tick; this.fuelAt.hospital = { v: PARAMS.hospitalFuel, tick: w.tick }; this.fuelAt.tower = { v: PARAMS.towerBattery, tick: w.tick }; } }
     if (this.tasks.some(t => t.emergency === b.id && t.status !== 'done')) return; if (b.kind === 'road' && !city.edges[b.ref!].bridge && this.tasks.filter(t => t.kind === 'clear_road' && t.status !== 'done').length > 3) return;
-    if (this.me.ems.get(b.id)?.closed) return; const t = this.create(b);
+    if (this.me.ems.get(b.id)?.closed) return;
+    if (b.rapid && (b.kind === 'fire' || b.kind === 'rubble')) { // major incident: ask for crews and ambulances together, each as its own auction
+      const main: TaskKind = b.kind === 'fire' ? 'blaze' : 'dig'; for (let i = 0; i <= b.rapid; i++) this.create(b, main, i); if (!b.asset) for (let i = 0; i < b.rapid; i++) this.create(b, 'triage', i); return;
+    }
+    const t = this.create(b);
     if (claimed) { t.lease = { agent: claimed, token: ++this.tok, expires: w.tick + 500 }; t.status = 'active'; t.boostWhy = 'arranged directly between units'; this.me.say({ performative: 'inform', topic: 'task.status', to: [claimed], conversationId: m.conversationId, content: { taskId: t.id, leaseFor: b.id, lease: t.lease } }); }
   }
-  private create(b: EmBelief) { const t: Task = { id: `task-${String(++this.n).padStart(3, '0')}`, emergency: b.id, kind: KIND[b.kind], status: 'open', priority: 0, terms: {}, created: this.w.tick, attempts: 0, retryAt: 0, bids: [], excluded: {}, boost: 0 }; this.tasks.push(t); t.priority = this.priority(t, b); this.w.emit('task_created', { task: t.id, kind: t.kind, em: b.id, priority: +t.priority.toFixed(2) }, this.me.id); return t; }
+  private create(b: EmBelief, kind = KIND[b.kind], slot = 0) { const t: Task = { ...(slot ? { slot } : {}), id: `task-${String(++this.n).padStart(3, '0')}`, emergency: b.id, kind, status: 'open', priority: 0, terms: {}, created: this.w.tick, attempts: 0, retryAt: 0, bids: [], excluded: {}, boost: 0 }; this.tasks.push(t); t.priority = this.priority(t, b); this.w.emit('task_created', { task: t.id, kind: t.kind, em: b.id, priority: +t.priority.toFixed(2) }, this.me.id); return t; }
   private units(kind: TaskKind) { const out: string[] = []; for (const [id, p] of this.me.peers) if (CAP[kind][p.role] && this.status.get(id) !== 'failed') out.push(id); return out.sort(); }
 
   tick() {
     const me = this.me, w = this.w; if (w.tick % 5) return; this.health();
     const open = this.tasks.filter(t => t.status !== 'done' && t.status !== 'failed');
-    for (const t of open) { const b = me.ems.get(t.emergency); if (!b) continue; if (b.closed) { this.close(t, 'emergency already resolved'); continue; } t.priority = this.priority(t, b); if (t.lease && w.tick > t.lease.expires) { w.emit('lease_expired', { task: t.id, agent: t.lease.agent }, me.id); this.lostFrom.set(t.id, t.lease.agent); t.lease = undefined; t.status = 'open'; t.retryAt = 0; } }
+    for (const t of open) { const b = me.ems.get(t.emergency); if (!b) continue; if (b.closed && !(t.kind === 'triage' && (t.lease || b.hold))) { this.close(t, 'emergency already resolved'); continue; } t.priority = this.priority(t, b); if (t.lease && w.tick > t.lease.expires) { w.emit('lease_expired', { task: t.id, agent: t.lease.agent }, me.id); this.lostFrom.set(t.id, t.lease.agent); t.lease = undefined; t.status = 'open'; t.retryAt = 0; } }
     // Repeat supply runs while mains power is off.
     if (this.mainsOff) for (const [k, kind] of [['hospital', 'hospital_fuel'], ['tower', 'tower_fuel']] as const) { if (this.left(k) > 130) continue; const b = [...me.ems.values()].find(e => e.kind === kind && !e.closed); if (b && !this.tasks.some(t => t.emergency === b.id && t.status !== 'done')) this.create(b); }
     if (w.tick % 20 === 0) this.verify(open);

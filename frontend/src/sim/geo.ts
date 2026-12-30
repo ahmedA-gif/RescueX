@@ -78,7 +78,7 @@ for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
     if (c === 5) { if (mainRow) addEdge(nid(r, 5), nid(r, 6), true, 15, `${STREETS[r]} Bridge`); }
     else if (!cut.has(`h${r}-${c}`)) addEdge(nid(r, c), nid(r, c + 1), false, mainRow ? 15 : 10.5, `${STREETS[r]} Street`);
   }
-  if (r < ROWS - 1 && !cut.has(`v${r}-${c}`)) addEdge(nid(r, c), nid(r + 1, c), false, c === 5 || c === 6 || c === 2 || c === 9 ? 15 : 10.5, c === 5 ? 'West Embankment' : c === 6 ? 'East Embankment' : `${c + 1}th Avenue`);
+  if (r < ROWS - 1 && !cut.has(`v${r}-${c}`)) addEdge(nid(r, c), nid(r + 1, c), false, c === 5 || c === 6 || c === 2 || c === 9 ? 15 : 10.5, c === 5 ? 'West Embankment' : c === 6 ? 'East Embankment' : `${c + 1}${['st', 'nd', 'rd'][c] ?? 'th'} Avenue`);
 }
 export const adj: { edge: number; to: number }[][] = nodes.map(() => []);
 edges.forEach(e => { adj[e.a].push({ edge: e.id, to: e.b }); adj[e.b].push({ edge: e.id, to: e.a }); });

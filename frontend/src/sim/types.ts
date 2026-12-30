@@ -11,19 +11,19 @@ export interface Message {
   content: Record<string, any>;
   delivery: { status: 'pending' | 'delivered' | 'partial' | 'lost'; delayTicks: number; attempts: number; lostTo: string[]; relay?: string };
 }
-export type TaskKind = 'rescue' | 'medical' | 'extinguish' | 'repair_substation' | 'power_pump' | 'clear_road' | 'refuel_hospital' | 'refuel_tower';
-export type EmergencyKind = 'flood' | 'medical' | 'handover' | 'fire' | 'substation' | 'pump' | 'road' | 'hospital_fuel' | 'tower_fuel';
+export type TaskKind = 'rescue' | 'medical' | 'extinguish' | 'repair_substation' | 'power_pump' | 'clear_road' | 'refuel_hospital' | 'refuel_tower' | 'blaze' | 'dig' | 'triage';
+export type EmergencyKind = 'rubble' | 'flood' | 'medical' | 'handover' | 'fire' | 'substation' | 'pump' | 'road' | 'hospital_fuel' | 'tower_fuel';
 
-export interface Person { hp: number; limit: number; injured: boolean; state: 'waiting' | 'aboard' | 'safe' | 'dead' }
+export interface Person { hp: number; limit: number; injured: boolean; state: 'waiting' | 'aboard' | 'safe' | 'dead'; /** Carried out of the building, waiting beside it for an ambulance. */ out?: boolean }
 export interface Emergency {
   id: string; kind: EmergencyKind; x: number; z: number; edge: number; t: number; district: number; building?: number;
   people: Person[]; occurred: number; reported?: number; arrived?: number; resolved?: number; outcome?: 'resolved' | 'lost';
-  asset?: string; ref?: number; label: string;
+  asset?: string; ref?: number; label: string; /** Major incident: several units are sent at once. 1 = two crews and an ambulance, 2 = three crews and two ambulances. */ rapid?: number;
 }
 export interface Lease { agent: string; token: number; expires: number }
 export interface Task {
   id: string; emergency: string; kind: TaskKind; status: 'open' | 'auction' | 'awarded' | 'active' | 'done' | 'failed'; priority: number; terms: Record<string, number>;
-  created: number; lease?: Lease; attempts: number; retryAt: number; auction?: string; deadline?: number; bids: Bid[]; excluded: Record<string, number>; done?: number; boost: number; boostWhy?: string;
+  created: number; lease?: Lease; attempts: number; retryAt: number; auction?: string; deadline?: number; bids: Bid[]; excluded: Record<string, number>; done?: number; boost: number; boostWhy?: string; /** Position in a joint response: 0 leads, higher numbers support. */ slot?: number;
 }
 export interface Bid { agent: string; msg: string; tick: number; utility: number; eta: number; terms: Record<string, number>; route: number[]; preempt?: string; score?: number }
 export interface Option { label: string; score: number; terms?: Record<string, number>; chosen?: boolean }
@@ -32,10 +32,11 @@ export interface RoadBelief { depth: number; blocked: boolean; collapsed: boolea
 export interface SimEvent { tick: number; type: string; agent?: string; data: Record<string, any> }
 
 export interface Flags { negotiation: boolean; challenge: boolean; learning: boolean; perfectComms: boolean }
-export interface SimConfig { seed: number; agents: 6 | 10 | 12; load: 'low' | 'high'; duration: number; flags: Flags; failure?: { tick: number; agent: string }; label: string }
+export type Scenario = 'dam' | 'inferno' | 'quake' | 'blackout' | 'sandbox';
+export interface SimConfig { /** Left out for the dam break used in the experiments. */ scenario?: Scenario; seed: number; agents: 6 | 10 | 12; load: 'low' | 'high'; duration: number; flags: Flags; failure?: { tick: number; agent: string }; label: string }
 export type Command =
   | { type: 'collapse'; edge: number } | { type: 'ignite'; building: number } | { type: 'cutpower' } | { type: 'jam'; on: boolean }
-  | { type: 'disable'; agent: string } | { type: 'revive'; agent: string } | { type: 'surge' } | { type: 'casualty'; building: number }
+  | { type: 'disable'; agent: string } | { type: 'revive'; agent: string } | { type: 'surge' } | { type: 'casualty'; building: number } | { type: 'demolish'; building: number } | { type: 'breach' } | { type: 'quake' }
   | { type: 'advise'; task: string; boost: number; why: string };
 
 export interface Metrics {

@@ -10,7 +10,7 @@ export class MetricsFold {
   occ = new Map<string, any>(); created = 0; completed = 0; failed = 0; msgs = 0; coord = 0; lost = 0; perf: Record<string, number> = {};
   atRisk = 0; saved = 0; dead = 0; cfp = new Map<string, number>(); neg: number[] = []; conflicts = 0; resolved = 0; failAt = new Map<string, number>(); rec: number[] = []; rel = new Map<string, number>(); det = 0; falseA = 0;
   bel: number[] = []; svcUp = 0; svcAll = 0; guard: Record<string, number> = {}; chal = 0; upheld = 0; replans = 0; reass = 0; prod = 0; act = 0;
-  ag = new Map<string, any>();
+  ag = new Map<string, any>(); private finished = new Set<string>();
   agent(id: string, role: Role = 'drone') { let a = this.ag.get(id); if (!a) this.ag.set(id, a = { id, role, completed: 0, failed: 0, bids: 0, won: 0, refused: 0, sent: 0, received: 0, distance: 0, replans: 0, helped: 0, util: [], bel: [], eta: [], blocked: 0, idle: 0, travelling: 0, working: 0 }); return a; }
   feed(log: SimEvent[]) { for (; this.i < log.length; this.i++) this.one(log[this.i]); return this; }
   private one(e: SimEvent) {
@@ -22,7 +22,9 @@ export class MetricsFold {
       case 'emergency_reported': { const o = this.occ.get(d.id); if (o && o.rep === undefined) o.rep = e.tick; break; }
       case 'unit_arrived': { const o = this.occ.get(d.id); if (o && o.arr === undefined) o.arr = e.tick; break; }
       case 'task_created': this.created++; break;
-      case 'task_completed': this.completed++; if (a) a.completed++; break;
+      case 'task_completed': this.completed++; this.finished.add(d.task); if (a) a.completed++; break;
+      // Support crews released because the incident is already over: neither done nor still open.
+      case 'support_stood_down': if (!this.finished.has(d.task)) { this.created--; } break;
       case 'task_failed': if (a) a.failed++; if (d.final) this.failed++; break;
       case 'message': {
         this.msgs += 1; this.perf[d.performative] = (this.perf[d.performative] || 0) + 1; if (a) a.sent++;
@@ -58,7 +60,7 @@ export class MetricsFold {
     const byD = [0, 1, 2, 3, 4, 5].map(k => resp.filter(r => r.d === k).map(r => r.v)).filter(x => x.length).map(mean);
     const gt = Object.values(this.guard).reduce((a, b) => a + b, 0);
     return {
-      created: this.created, completed: this.completed, failed: this.failed, completionRate: this.created ? 100 * this.completed / this.created : 0,
+      created: this.created, completed: this.completed, failed: this.failed, completionRate: this.created ? Math.min(100, 100 * this.completed / this.created) : 0,
       avgResponse: mean(resp.map(r => r.v)), responded: resp.length, unanswered: em.length - resp.length, detectionDelay: mean(em.filter(o => o.rep !== undefined).map(o => (o.rep - o.occ) / TPS)),
       messages: this.msgs, coordMessages: this.coord, lost: this.lost, byPerformative: { ...this.perf }, utilisation: this.act ? 100 * this.prod / this.act : 0,
       atRisk: this.atRisk, saved: this.saved, dead: this.dead, survival: this.atRisk ? 100 * (this.atRisk - this.dead) / this.atRisk : 100,

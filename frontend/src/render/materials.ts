@@ -8,7 +8,7 @@ export function facade() {
     vPars: 'attribute vec4 iA;attribute vec4 iB;varying vec4 vA;varying vec4 vB;varying vec3 vL;varying vec3 vLN;varying vec3 vLV;',
     vMain: `vA=iA;vB=iB;vL=position*vec3(iB.x,iB.y,iB.z);vL.y+=iB.w;vLN=normal;
       {mat3 im=mat3(normalize(instanceMatrix[0].xyz),normalize(instanceMatrix[1].xyz),normalize(instanceMatrix[2].xyz));vec3 wp=(modelMatrix*instanceMatrix*vec4(position,1.)).xyz;vLV=(wp-cameraPosition)*im;}`,
-    pars: `varying vec4 vA;varying vec4 vB;varying vec3 vL;varying vec3 vLN;varying vec3 vLV;uniform sampler2D uBrick,uConcrete;${BUMP}
+    pars: `varying vec4 vA;varying vec4 vB;varying vec3 vL;varying vec3 vLN;varying vec3 vLV;uniform sampler2D uBrick,uConcrete;uniform vec4 uBurn[14];uniform float uBurnTop[14];${BUMP}
       float fWin,fHt,fGlass;vec3 fEmit;float fRough;
       vec3 room(vec2 p,vec2 sz,vec3 rd,vec2 id,float seed,float lit,float style){
         // Interior mapping: intersect the view ray with a virtual room behind the glass.
@@ -60,7 +60,12 @@ export function facade() {
         fWin=mix(win*(1.-frame),cover*.9,far);fGlass=fWin;
         vec3 glass=st<.5?mix(vec3(.018,.03,.04),vec3(.03,.028,.025),h11(seed*13.)):vec3(.015,.02,.025);
         diffuseColor.rgb=mix(wall,glass,fWin);diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.1,.1,.11),frame*(1.-far));
-        fEmit+=rm*fWin*reveal*mix(.18,1.,uNight);fRough=mix(mix(.9,.62,uWet*.5),.055,fWin);fHt=(hgt*.05+win*-.12+sill*.08+band*.03)*(1.-far);
+        fEmit+=rm*fWin*reveal*mix(.18,1.,uNight);fRough=mix(mix(.9,.62,uWet*.5),.13,fWin);fHt=(hgt*.05+win*-.12+sill*.08+band*.03)*(1.-far);
+        // Fire: rooms catch one after another, flames roll behind the glass, and soot climbs the wall above each opening
+        for(int i=0;i<14;i++){vec4 q=uBurn[i];if(q.x<0.||abs(vA.y-q.x)>2e-6)continue;float y1=uBurnTop[i];float zone=smoothstep(q.w-1.5,q.w+1.5,v)*(1.-smoothstep(y1-1.,y1+4.,v));
+          float soot=q.z*smoothstep(q.w-3.,q.w+2.,v)*(1.-smoothstep(y1+3.,y1+20.,v));float st2=.35+.5*fbm(vec2(u*.8,v*.1))+.55*smoothstep(.3,1.,c.y/fl)*smoothstep(bay*.62,0.,abs(c.x-bay*.5));float sk=clamp(soot*st2*1.5,0.,1.);diffuseColor.rgb*=mix(1.,.07,sk);fEmit*=1.-clamp(soot*1.4,0.,1.);fRough=mix(fRough,.95,sk);
+          float lit=step(h21(id+3.7),q.y*1.15)*zone;float n1=vn(vec2(c.x*1.7+id.x*7.,c.y*1.2-uTime*3.4+id.y*3.)),n2=vn(vec2(c.x*4.,c.y*3.-uTime*6.)+id);float fl2=smoothstep(.25,.95,n1*.75+n2*.4+(1.-c.y/fl)*.35);
+          fEmit+=mix(vec3(1.05,.1,.008),vec3(3.6,1.05,.13),fl2*fl2)*fl2*lit*win*(1.-frame*.6);fEmit+=vec3(1.2,.24,.03)*zone*q.y*.05*(.6+.4*n1);}
       }
       // Flood damage: dark soaked band and silt up to the highest water this wall has seen
       {vec2 cu=cityUv(vW.xz);vec4 fd=texture2D(uFlood,cu);float mk=fd.a+.25+.35*fbm(vW.xz*.6+vW.y);float below=smoothstep(mk+.12,mk-.12,vW.y);diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.085,.065,.045)*(1.+.6*fbm(vW.xy*2.+vW.z)),below*.8);fRough=mix(fRough,.35,below);fEmit*=mix(1.,.15,below);}`,

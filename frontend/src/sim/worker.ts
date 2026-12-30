@@ -3,7 +3,7 @@ import { Sim } from './sim';
 import type { Command, Message, SimConfig, SimEvent, Weights } from './types';
 import { TPS } from './types';
 
-export type ToWorker = { type: 'init'; cfg: SimConfig; weights: Weights } | { type: 'play'; on: boolean } | { type: 'speed'; v: number } | { type: 'command'; c: Command } | { type: 'watch'; id: string | null } | { type: 'skip'; to: number } | { type: 'log' };
+export type ToWorker = { type: 'init'; cfg: SimConfig; weights: Weights } | { type: 'play'; on: boolean } | { type: 'speed'; v: number } | { type: 'command'; c: Command } | { type: 'watch'; id: string | null } | { type: 'skip'; to: number } | { type: 'log' } | { type: 'compare'; cfg: SimConfig; weights: Weights; script: { tick: number; c: Command }[] };
 let sim: Sim | null = null, playing = false, speed = 4, acc = 0, last = 0, watch: string | null = null, li = 0, mi = 0, sent = 0, waterAt = -99, done = false;
 const QUIET = new Set(['message', 'message_delivered', 'audit', 'eta_checked', 'stock', 'bid', 'people_at_risk']);
 const post = (m: any, t: Transferable[] = []) => (self as any).postMessage(m, t);
@@ -31,6 +31,8 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
     case 'command': sim?.command(m.c); flush(true); break;
     case 'watch': watch = m.id; if (sim) post({ type: 'mind', mind: watch ? sim.mindOf(watch) : null }); break;
     case 'skip': if (sim) { while (sim.world.t < m.to && !sim.ended) sim.step(); flush(true); } break;
+    // Same city, same people, same timing of events, other policy. Runs in its own worker.
+    case 'compare': { const s = new Sim(m.cfg, m.weights); let i = 0; while (!s.ended) { while (i < m.script.length && s.tick >= m.script[i].tick) s.command(m.script[i++].c); s.step(); } post({ type: 'compared', cfg: m.cfg, metrics: s.metrics(), t: s.world.t }); break; }
     case 'log': post({ type: 'log', log: sim?.world.log ?? [], messages: sim?.bus.all ?? [] }); break;
   }
 };

@@ -10,6 +10,7 @@ import { Rng } from '../sim/rng';
 const waterCode = {
   pars: `varying float vG;varying vec2 vFlow;uniform float uStorm;float wDepth,wFoam,wRough;vec3 wN;
     float ripple(vec2 p,float t){return vn(p*.9+vec2(t*.6,-t*.35))*.5+vn(p*2.3-vec2(t*.8,t*.5))*.28+vn(p*5.1+vec2(-t*1.1,t*.9))*.14;}
+    float flowN(vec2 p,float s,float v){float a=fract(uTime*.3),b=fract(uTime*.3+.5);return mix(fbm(p*s-vFlow*a*v),fbm(p*s-vFlow*b*v+9.),abs(1.-2.*a));} // drifts with the current without stretching over time
     vec3 waveN(vec2 p,vec2 fl,float sp){ // flow-mapped animated normals: two phases cross-faded so the pattern drifts with the current
       float ph0=fract(uTime*.35),ph1=fract(uTime*.35+.5),w=abs(1.-2.*ph0);vec2 a=p-fl*ph0*7.,b=p-fl*ph1*7.+13.;float e=.18;vec2 g=vec2(0.);
       for(int i=0;i<2;i++){vec2 q=i==0?a:b;float k=i==0?1.-w:w;float h=ripple(q*.55,uTime);g+=k*vec2(ripple((q+vec2(e,0.))*.55,uTime)-h,ripple((q+vec2(0.,e))*.55,uTime)-h)/e;}
@@ -17,7 +18,7 @@ const waterCode = {
       return normalize(vec3(-(g*(.32+.5*sp)+rg*.35),1.).xzy);}`,
 };
 function waterMaterial(kind: 'flood' | 'lake') {
-  const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.06, metalness: 0, transparent: true });
+  const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.17, metalness: 0, transparent: true });
   return patch(m, 'water-' + kind, {
     vPars: `attribute float aG;varying float vG;varying vec2 vFlow;uniform sampler2D uFlood;uniform float uStorm;`,
     vMain: kind === 'flood'
@@ -27,13 +28,13 @@ function waterMaterial(kind: 'flood' | 'lake') {
       : `{vG=aG;vFlow=vec2(.1,.5);vec3 g=vec3(0.);for(int i=0;i<4;i++){float fi=float(i);vec2 d=normalize(vec2(sin(fi*2.1+.4),cos(fi*1.3)));float L=34./(1.+fi*.9),k=6.2831/L,a=.34/(1.+fi)*(1.+uStorm),p=k*(dot(d,position.xz)-sqrt(9.8/k)*uTime);g.xz+=d*a*.7*cos(p);g.y+=a*sin(p);}transformed+=g;}`,
     pars: waterCode.pars,
     color: `wDepth=vW.y-vG;if(wDepth<.015)discard;float sp=length(vFlow);{float dist=length(cameraPosition-vW);wN=waveN(vW.xz,vFlow,sp);wN=normalize(mix(wN,vec3(0.,1.,0.),smoothstep(25.,420.,dist)*.93));wRough=mix(.13,.3,smoothstep(40.,600.,dist));}
-      vec3 mud=vec3(.105,.083,.055),deep=vec3(.02,.034,.034);vec3 wc=mix(mud,deep,${kind === 'flood' ? 'smoothstep(1.2,6.5,wDepth)*.75' : '.85'});wc*=.8+.5*fbm(vW.xz*.05-vFlow*uTime*.4);
-      float shore=smoothstep(.34,.02,wDepth);float fn=fbm(vW.xz*1.3-vFlow*uTime*2.2);wFoam=shore*smoothstep(.36,.6,fn)*.7+smoothstep(.75,1.5,sp)*smoothstep(.42,.66,fbm(vW.xz*.55-vFlow*uTime*2.8))*.95;wFoam=clamp(wFoam,0.,1.);
+      vec3 mud=vec3(.105,.083,.055),deep=vec3(.02,.034,.034);vec3 wc=mix(mud,deep,${kind === 'flood' ? 'smoothstep(1.2,6.5,wDepth)*.75' : '.85'});wc*=.8+.5*flowN(vW.xz,.05,.5);
+      float shore=smoothstep(.34,.02,wDepth);float fn=flowN(vW.xz,1.3,3.);wFoam=shore*smoothstep(.36,.6,fn)*.7+smoothstep(1.7,3.4,sp)*smoothstep(.42,.66,flowN(vW.xz,.45,2.))*.95;wFoam=clamp(wFoam,0.,1.);
       diffuseColor.rgb=mix(wc,vec3(.52,.5,.45),wFoam);diffuseColor.a=clamp(1.-exp(-wDepth*2.6)+wFoam*.5,.0,1.);`,
     rough: 'roughnessFactor=mix(wRough,.6,wFoam);',
     normal: 'normal=normalize((viewMatrix*vec4(wN,0.)).xyz);',
     emissive: `totalEmissiveRadiance+=diffuseColor.rgb*streetLight(vW,1.)*1.3;{float ca=pow(1.-abs(vn(vW.xz*1.1+uTime*.5)-vn(vW.xz*1.3-uTime*.45)),9.);totalEmissiveRadiance+=streetLight(vW,1.)*ca*.05*smoothstep(.9,.1,wDepth);}`,
-    end: `{vec3 vd=normalize(vViewPosition);float fr=.02+.98*pow(1.-max(0.,dot(normal,vd)),5.);if(uReflectOn>.5){vec2 u=gl_FragCoord.xy/uRes;u.y=1.-u.y;u+=wN.xz*vec2(.055,.1);float near=smoothstep(9.,2.,abs(vW.y-uReflectY));vec3 r=min(texture2D(uReflect,u).rgb,vec3(9.));outgoingLight+=r*mix(.14,1.,fr)*near*(1.-wFoam);}diffuseColor.a=max(diffuseColor.a,min(1.,fr*1.6));}`,
+    end: `{vec3 sp0=reflectedLight.directSpecular;float sl=dot(sp0,vec3(.33));outgoingLight-=sp0*(1.-1./(1.+sl*1.6))*.96;}{vec3 vd=normalize(vViewPosition);float fr=.02+.98*pow(1.-max(0.,dot(normal,vd)),5.);if(uReflectOn>.5){vec2 u=gl_FragCoord.xy/uRes;u.y=1.-u.y;u+=wN.xz*vec2(.055,.1);float near=smoothstep(9.,2.,abs(vW.y-uReflectY));vec3 r=min(texture2D(uReflect,u).rgb,vec3(9.));outgoingLight+=r*mix(.14,1.,fr)*near*(1.-wFoam);}diffuseColor.a=max(diffuseColor.a,min(1.,fr*1.6));}`,
   });
 }
 export class WaterField {
@@ -99,7 +100,7 @@ export class Sky {
       void main(){vec3 d=normalize(vD);vec3 c;float night=uMode<.5?.62:uMode<1.5?1.:0.;
         vec3 day=scatter(d,uSun);vec3 dusk=mix(vec3(.018,.03,.055),vec3(.008,.014,.032),smoothstep(0.,.6,d.y));float hz=exp(-6.*abs(d.y-.02));dusk+=vec3(.17,.085,.05)*hz*pow(max(0.,dot(normalize(vec3(d.x,0.,d.z)),normalize(vec3(uSun.x,0.,uSun.z)))*.5+.5),4.)*(uMode<.5?1.:.12);dusk+=day*(uMode<.5?.016:.004);dusk+=vec3(.035,.055,.09)*hz;
         c=uMode>1.5?day*vec3(.55,.6,.68)*.55:dusk;
-        if(night>.3&&d.y>.02){vec2 sp=d.xz/(d.y+.35)*120.;float s=h21(floor(sp));c+=vec3(.9,.95,1.)*step(.985,s)*smoothstep(.16,.02,length(fract(sp)-.5))*2.*(.5+.5*sin(uTime*3.+s*90.))*.5*smoothstep(.05,.35,d.y)*(1.-uStormy);}
+        if(night>.3&&d.y>.02&&uEnv<.5){vec2 sp=d.xz/(d.y+.35)*120.;float s=h21(floor(sp));c+=vec3(.9,.95,1.)*step(.985,s)*smoothstep(.16,.02,length(fract(sp)-.5))*2.*(.5+.5*sin(uTime*3.+s*90.))*.5*smoothstep(.05,.35,d.y)*(1.-uStormy);}
         float md=dot(d,uSun);if(uMode<1.5)c+=vec3(.75,.82,.95)*(smoothstep(.99955,.9997,md)*2.5+.06*pow(max(md,0.),220.));else c+=vec3(1.,.9,.7)*pow(max(md,0.),600.)*4.;
         if(d.y>.0){
           if(uVol>.5&&uEnv<.5){vec3 ro=vec3(0.),p;float T=1.;vec3 L=vec3(0.);float t0=720./max(d.y,.03),t1=1450./max(d.y,.03),st=(t1-t0)/18.;float j=h21(gl_FragCoord.xy+fract(uTime))*st;for(int i=0;i<18;i++){p=d*(t0+j+st*float(i));float den=dens(p);if(den>.01){float sh=dens(p+uSun*130.)+.6*dens(p+uSun*280.);vec3 li=(uMode>1.5?vec3(.75,.74,.72):vec3(.075,.092,.125))*exp(-sh*1.8)+(uMode>1.5?vec3(.18,.2,.24):vec3(.012,.016,.024));li+=vec3(.6,.7,1.)*uFlash*exp(-length(p.xz-vec2(-900.,-1600.))*.0006)*1.8;float a=1.-exp(-den*st*.006);L+=T*a*li;T*=1.-a;if(T<.03)break;}}float f=smoothstep(.02,.16,d.y);c=mix(c,c*T+L,f);}
@@ -123,17 +124,26 @@ export class Lightning {
 const quadGeo = (n: number) => { const g = new THREE.InstancedBufferGeometry(); const q = new THREE.PlaneGeometry(1, 1); g.index = q.index; g.setAttribute('position', q.attributes.position); g.setAttribute('uv', q.attributes.uv); const id = new Float32Array(n); for (let i = 0; i < n; i++) id[i] = i; g.setAttribute('aI', new THREE.InstancedBufferAttribute(id, 1)); g.instanceCount = n; return g; };
 export const MAXF = 14;
 export class FireFX {
-  src = { value: Array.from({ length: MAXF }, () => new THREE.Vector4(0, -500, 0, 0)) }; smoke: THREE.Mesh; flame: THREE.Mesh; ember: THREE.Mesh;
+  src = { value: Array.from({ length: MAXF }, () => new THREE.Vector4(0, -500, 0, 0)) }; box = { value: Array.from({ length: MAXF }, () => new THREE.Vector4(8, 8, 0, 10)) }; band = { value: Array.from({ length: MAXF }, () => new THREE.Vector2(0, 8)) }; private next = 0; smoke: THREE.Mesh; flame: THREE.Mesh; ember: THREE.Mesh;
   constructor(root: THREE.Group) {
-    const vs = (body: string) => `attribute float aI;varying vec2 vUv;varying float vA;varying float vS;varying vec3 vC;uniform float uTime;uniform vec4 uSrc[${MAXF}];${NOISE}void main(){vUv=uv;float n=mod(aI,${MAXF}.);vec4 s=vec4(0.);for(int i=0;i<${MAXF};i++)if(float(i)==n)s=uSrc[i];float r1=h11(aI*1.7+.3),r2=h11(aI*3.1+.7),r3=h11(aI*5.3+.1);vS=r1;vec3 p;float sz;float rot=0.;${body}vC=p;vec4 mv=viewMatrix*vec4(p,1.);vec2 q=mat2(cos(rot),sin(rot),-sin(rot),cos(rot))*position.xy;mv.xy+=q*sz;gl_Position=s.w<.01?vec4(2.,2.,2.,1.):projectionMatrix*mv;}`;
-    const mk = (n: number, v: string, f: string, blend: THREE.Blending, o = 5) => { const m = new THREE.Mesh(quadGeo(n), new THREE.ShaderMaterial({ transparent: true, depthWrite: false, blending: blend, uniforms: { uTime: U.uTime, uSrc: this.src, uFlash: U.uFlash, uNight: U.uNight }, vertexShader: vs(v), fragmentShader: `varying vec2 vUv;varying float vA;varying float vS;varying vec3 vC;uniform float uTime,uFlash,uNight;${NOISE}void main(){${f}}` })); m.frustumCulled = false; m.renderOrder = o; root.add(m); return m; };
-    // Smoke drifts through a curl-like field and is lit from below by the fire
-    this.smoke = mk(MAXF * 46, `float t=fract(uTime*(.035+.02*r2)+r1);float H=t*150.*(.6+.5*s.w);p=s.xyz+vec3((r2-.5)*13.,6.+H,(r3-.5)*13.);vec2 cu=vec2(vn(p.xz*.02+vec2(t*3.,0.))-.5,vn(p.zx*.02+vec2(0.,t*3.+4.))-.5);p.xz+=cu*70.*t+vec2(55.,18.)*t*t;sz=(9.+58.*t)*(.7+.6*r3);rot=r1*6.+t*2.*(r2-.5);vA=smoothstep(0.,.07,t)*pow(1.-t,1.4)*min(1.,s.w*1.3);vS=t;`, `vec2 q=vUv-.5;float d=length(q);float n=fbm(vUv*3.+vS*2.+vC.xz*.01);float a=smoothstep(.5,.08,d+.28*(n-.45));vec3 c=mix(vec3(.028,.026,.025),vec3(.075,.076,.08),n);c+=vec3(1.1,.34,.07)*pow(1.-vS,9.)*n*1.6;c+=vec3(.2,.24,.33)*uFlash*n;gl_FragColor=vec4(c,a*vA*.62);`, THREE.NormalBlending, 6);
-    this.flame = mk(MAXF * 22, `float t=fract(uTime*(.55+.5*r2)+r1);float R=9.*(.35+.65*s.w);p=s.xyz+vec3((r2-.5)*2.*R,1.+t*15.*(.35+s.w)*(.5+r3),(r3-.5)*2.*R);p.xz*=1.;sz=(4.5+9.*r3)*(.45+.75*s.w)*(1.-.55*t);vA=smoothstep(0.,.12,t)*(1.-t);vS=r1+floor(uTime*(.55+.5*r2)+r1);`, `vec2 u=vUv;float n=fbm(vec2(u.x*3.2+vS*17.,u.y*2.4-uTime*2.7));float n2=fbm(vec2(u.x*7.+vS*3.,u.y*4.-uTime*4.6));float sh=1.-length((u-vec2(.5,.36))*vec2(2.1,1.45));float f=smoothstep(.16,.85,sh+(n-.5)*1.25+(n2-.5)*.5-u.y*.35);vec3 c=mix(vec3(1.5,.16,.02),vec3(3.6,1.5,.32),f);c=mix(c,vec3(6.,4.4,2.2),pow(f,4.));gl_FragColor=vec4(c*f*vA*1.5,f*vA);`, THREE.AdditiveBlending, 7);
-    this.ember = mk(MAXF * 30, `float t=fract(uTime*(.16+.14*r2)+r1);p=s.xyz+vec3((r2-.5)*16.,4.+t*85.,(r3-.5)*16.);p.x+=sin(uTime*1.7+aI)*6.*t+38.*t*t;p.z+=cos(uTime*1.3+aI*2.)*6.*t+12.*t*t;sz=.32+.4*r3;vA=(1.-t)*s.w;`, `float d=length(vUv-.5);gl_FragColor=vec4(vec3(7.,2.3,.4)*smoothstep(.5,.1,d)*vA*(.6+.4*sin(uTime*20.+vS*60.)),1.);`, THREE.AdditiveBlending, 7);
+    const vs = (body: string) => `attribute float aI;varying vec2 vUv;varying float vA;varying float vS;varying vec3 vC;uniform float uTime;uniform vec4 uSrc[${MAXF}],uBox[${MAXF}];uniform vec2 uBand[${MAXF}];${NOISE}
+      vec3 wall(vec4 s,vec4 b,vec2 y,float r1,float r2,float r3,float out_){float P=b.x+b.y;float side=r1<b.x/P?0.:1.;float sg=r2<.5?-1.:1.;float f=fract(r2*2.)-.5;float cell=3.1;vec2 l=side<.5?vec2((floor(f*b.x*2./cell)+.5)*cell,sg*(b.y+out_)):vec2(sg*(b.x+out_),(floor(f*b.y*2./cell)+.5)*cell);l=clamp(l,-b.xy-out_,b.xy+out_);float h=y.x+(floor(r3*(y.y-y.x)/3.4)+.55)*3.4;return vec3(s.x+l.x*cos(b.z)+l.y*sin(b.z),s.y+h,s.z-l.x*sin(b.z)+l.y*cos(b.z));}
+      vec3 roof(vec4 s,vec4 b,float r1,float r2){vec2 l=(vec2(r1,r2)-.5)*1.7*b.xy;return vec3(s.x+l.x*cos(b.z)+l.y*sin(b.z),s.y+b.w,s.z-l.x*sin(b.z)+l.y*cos(b.z));}
+      void main(){vUv=uv;int n=int(mod(aI,${MAXF}.)+.5);vec4 s=uSrc[n],b=uBox[n];vec2 y=uBand[n];float r1=h11(aI*1.7+.3),r2=h11(aI*3.1+.7),r3=h11(aI*5.3+.1),r4=h11(aI*7.9+.5);vS=r1;vec3 p;float sz;vec2 asp=vec2(1.);float rot=0.;bool top=b.w-y.y<7.;${body}vC=p;vec4 mv=viewMatrix*vec4(p,1.);vec2 q=mat2(cos(rot),sin(rot),-sin(rot),cos(rot))*position.xy*asp;mv.xy+=q*sz;gl_Position=s.w<.01?vec4(2.,2.,2.,1.):projectionMatrix*mv;}`;
+    const mk = (n: number, v: string, f: string, blend: THREE.Blending, o = 5) => { const m = new THREE.Mesh(quadGeo(n), new THREE.ShaderMaterial({ transparent: true, depthWrite: false, blending: blend, uniforms: { uTime: U.uTime, uSrc: this.src, uBox: this.box, uBand: this.band, uFlash: U.uFlash, uNight: U.uNight }, vertexShader: vs(v), fragmentShader: `varying vec2 vUv;varying float vA;varying float vS;varying vec3 vC;uniform float uTime,uFlash,uNight;${NOISE}void main(){${f}}` })); m.frustumCulled = false; m.renderOrder = o; root.add(m); return m; };
+    // Smoke pours from the windows and the roof, joins into one leaning column, and is lit from below
+    this.smoke = mk(MAXF * 74, `float t=fract(uTime*(.026+.016*r2)+r1);p=(r4<.45&&!top)||r4<.25?wall(s,b,y,r2,r3,h11(aI*2.3),1.5):roof(s,b,r2,r3);if(!top&&r4>=.45)p.y=s.y+min(b.w,y.y+4.);float H=t*(95.+110.*s.w);vec2 cu=vec2(vn(p.xz*.02+vec2(t*3.,0.))-.5,vn(p.zx*.02+vec2(0.,t*3.+4.))-.5);p.y+=H;p.xz+=cu*60.*t+vec2(70.,24.)*t*t;sz=(5.+46.*t)*(.7+.6*r3);rot=r1*6.+t*2.*(r2-.5);vA=smoothstep(0.,.06,t)*pow(1.-t,1.3)*min(1.,s.w*1.4);vS=t;`, `vec2 q=vUv-.5;float d=length(q);float n=fbm(vUv*3.+vS*2.+vC.xz*.01);float a=smoothstep(.5,.08,d+.32*(n-.45));vec3 c=mix(vec3(.018,.017,.017),vec3(.085,.08,.08),n);c+=vec3(1.5,.42,.07)*pow(1.-vS,11.)*n*2.2;c+=vec3(.2,.24,.33)*uFlash*n;gl_FragColor=vec4(c,a*vA*.72);`, THREE.NormalBlending, 6);
+    this.flame = mk(MAXF * 96, `float sp=.5+.55*r2,t=fract(uTime*sp+r1);float cyc=floor(uTime*sp+r1);float q1=h11(aI*2.1+cyc*.37),q2=h11(aI*4.7+cyc*.61),q3=h11(aI*6.1+cyc*.83);bool on=r4<.25+.85*s.w;if(r3<(top?.45:.12)){p=roof(s,b,q1,q2);p.y+=t*12.*s.w-1.;sz=(4.+8.*q3)*(.4+.8*s.w);}else{p=wall(s,b,y,q1,q2,q3*.999,.5+1.3*t);p.y+=t*5.5*(.5+s.w)-.4;sz=(2.6+3.4*r3)*(.5+.7*s.w);}sz*=1.-.45*t;asp=vec2(.8,1.5);vA=on?smoothstep(0.,.14,t)*(1.-t):0.;vS=r1+cyc;`, `vec2 u=vUv;float n=fbm(vec2(u.x*3.2+vS*17.,u.y*2.4-uTime*2.7));float n2=fbm(vec2(u.x*7.+vS*3.,u.y*4.-uTime*4.6));float sh=1.-length((u-vec2(.5,.36))*vec2(2.3,1.45));float f=smoothstep(.2,.9,sh+(n-.5)*1.45+(n2-.5)*.6-u.y*.35);vec3 c=mix(vec3(1.7,.17,.015),vec3(4.2,1.55,.26),f);c=mix(c,vec3(7.,4.6,1.9),pow(f,4.));gl_FragColor=vec4(c*f*vA*1.05,f*vA);`, THREE.AdditiveBlending, 7);
+    this.ember = mk(MAXF * 46, `float t=fract(uTime*(.14+.14*r2)+r1);p=r4<.5?wall(s,b,y,r2,r3,h11(aI*2.3),1.):roof(s,b,r2,r3);p.y+=t*70.;p.x+=sin(uTime*1.7+aI)*6.*t+42.*t*t;p.z+=cos(uTime*1.3+aI*2.)*6.*t+14.*t*t;sz=.26+.42*r3;vA=(1.-t)*s.w;`, `float d=length(vUv-.5);gl_FragColor=vec4(vec3(8.,2.5,.4)*smoothstep(.5,.1,d)*vA*(.6+.4*sin(uTime*20.+vS*60.)),1.);`, THREE.AdditiveBlending, 7);
   }
-  set(f: { x: number; z: number; y: number; i: number }[]) { this.src.value.forEach((v, k) => { const q = f[k]; if (q) v.set(q.x, q.y, q.z, q.i); else v.w = 0; }); }
+  /** Position on the ground, half size, rotation, height, burning band, and a shader slot that remembers the soot afterwards. */
+  set(f: FireAt[]) {
+    this.src.value.forEach((v, k) => { const q = f[k]; if (q) { v.set(q.x, q.y, q.z, q.i); this.box.value[k].set(q.w / 2, q.d / 2, q.rot, q.h); this.band.value[k].set(q.lo, q.hi); } else v.w = 0; });
+    const B = U.uBurn.value, T = U.uBurnTop.value; B.forEach(v => (v.y = 0)); for (const q of f) { if (q.seed < 0) continue; let i = B.findIndex(v => v.x === q.seed); if (i < 0) i = B.findIndex(v => v.x < 0); if (i < 0) i = this.next++ % B.length; if (B[i].x !== q.seed) { B[i].set(q.seed, 0, 0, q.lo); T[i] = q.hi; } B[i].y = q.i; B[i].z = Math.min(1, Math.max(B[i].z, q.i * 0.95)); T[i] = Math.max(T[i], q.hi); }
+  }
+  clear() { U.uBurn.value.forEach(v => v.set(-1, 0, 0, 0)); this.src.value.forEach(v => (v.w = 0)); }
 }
+export interface FireAt { x: number; y: number; z: number; i: number; w: number; d: number; rot: number; h: number; lo: number; hi: number; seed: number }
 /** Spray, plunging water and mist at the dam breach and along fast fronts. */
 export class SprayFX {
   power = { value: 0 }; mesh: THREE.Mesh; fall: THREE.Mesh;

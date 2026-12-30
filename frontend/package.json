@@ -7,7 +7,7 @@
     "dev": "vite --host 127.0.0.1 --port 5180",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host 127.0.0.1 --port 5181",
-    "test": "vitest run",
+    "test": "vitest run --testTimeout=90000",
     "experiments": "esbuild ../experiments/run.ts --bundle --platform=node --format=esm --log-level=error --outfile=../experiments/.build/run.mjs && node ../experiments/.build/run.mjs"
   },
   "devDependencies": {

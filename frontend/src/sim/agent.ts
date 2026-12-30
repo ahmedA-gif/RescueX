@@ -14,6 +14,8 @@ import type { CommanderMind } from './commander';
 export const CAP: Record<TaskKind, Partial<Record<Role, number>>> = {
   rescue: { boat: 1, fire: 0.35 }, medical: { ambulance: 1 }, extinguish: { fire: 1 }, repair_substation: { engineer: 1 }, power_pump: { engineer: 1 },
   clear_road: { engineer: 0.9 }, refuel_hospital: { logistics: 1, engineer: 0.55 }, refuel_tower: { logistics: 1, engineer: 0.55 },
+  // Joint responses. Boats carry a pump, so they can fight a fire that floodwater has cut off from the engines.
+  blaze: { fire: 1, boat: 0.45 }, dig: { fire: 1, engineer: 0.7 }, triage: { ambulance: 1 },
 };
 export const SPEC: Record<Role, { speed: number; range: number; sense: number; seats: number; goal: string; home: string }> = {
   commander: { speed: 0, range: 1e9, sense: 60, seats: 0, goal: 'Minimise expected deaths across the city', home: 'command' },
@@ -24,11 +26,11 @@ export const SPEC: Record<Role, { speed: number; range: number; sense: number; s
   engineer: { speed: 12, range: 14000, sense: 75, seats: 0, goal: 'Restore pumps, power and roads', home: 'depot' },
   logistics: { speed: 13, range: 14000, sense: 75, seats: 0, goal: 'Keep hospital and radio tower supplied', home: 'depot' },
 };
-export interface EmBelief { id: string; kind: Emergency['kind']; x: number; z: number; edge: number; t: number; people: number; injured: number; confidence: number; tick: number; closed: boolean; asset?: string; ref?: number; label: string; district: number }
+export interface EmBelief { id: string; kind: Emergency['kind']; x: number; z: number; edge: number; t: number; people: number; injured: number; confidence: number; tick: number; closed: boolean; asset?: string; ref?: number; label: string; district: number; rapid?: number; hold?: boolean }
 export interface PeerBelief { x: number; z: number; state: AgentState; task?: string; fuel: number; tick: number; role: Role; target?: [number, number] }
-interface Job { task?: string; token: number; em?: string; kind: TaskKind | 'meet' | 'verify'; phase: string; promised: number; start: number; priority: number; arrived?: boolean; wait?: number; place?: Place; boss: string; work?: number }
+interface Job { task?: string; token: number; em?: string; kind: TaskKind | 'meet' | 'verify'; phase: string; promised: number; start: number; priority: number; arrived?: boolean; /** Tick the crew started work on scene. */ set?: number; wait?: number; place?: Place; boss: string; work?: number }
 export const placeOf = (key: string): Place => { const f = facility(key); return { edge: f.edge, t: f.t }; };
-export const emBelief = (e: Emergency, confidence: number, tick: number, people = e.people.filter(p => p.state === 'waiting').length): EmBelief => ({ id: e.id, kind: e.kind, x: e.x, z: e.z, edge: e.edge, t: e.t, people, injured: e.people.filter(p => p.injured && p.state === 'waiting').length, confidence, tick, closed: false, asset: e.asset, ref: e.ref, label: e.label, district: e.district });
+export const emBelief = (e: Emergency, confidence: number, tick: number, people = e.people.filter(p => p.state === 'waiting').length): EmBelief => ({ id: e.id, kind: e.kind, x: e.x, z: e.z, edge: e.edge, t: e.t, people, injured: e.people.filter(p => p.injured && p.state === 'waiting').length, confidence, tick, closed: false, asset: e.asset, ref: e.ref, label: e.label, district: e.district, ...(e.rapid ? { rapid: e.rapid } : {}) });
 
 export class Agent implements Endpoint {
   x = 0; z = 0; heading = 0; speed = 0; alive = true; relay: boolean; inbox: Message[] = []; state: AgentState = 'IDLE';
@@ -37,8 +39,8 @@ export class Agent implements Endpoint {
   infra = { substation: true, hospitalFuel: PARAMS.hospitalFuel, tower: true }; boss = 'commander'; heard = new Map<string, number>(); delay = new Float32Array(6).fill(1); fails = new Map<string, number>();
   decision: Decision | null = null; decisions: Decision[] = []; thought = 'Standing by'; dist = 0; stuck = 0; flyTo: { x: number; z: number; why: string; em?: string; msg?: Message } | null = null; mind: CommanderMind | null = null; scanned = new Map<number, number>();
   challenged = new Set<string>(); private legStart = 0; private refuel = 0; hist: { sent: string[]; got: string[] } = { sent: [], got: [] }; asked = 0;
-  constructor(public id: string, public role: Role, public idx: number, public w: World, public bus: Bus, public W: Weights) {
-    this.relay = role === 'drone'; const h = placeOf(SPEC[role].home); this.place = { edge: h.edge, t: Math.min(0.92, Math.max(0.08, h.t + ((idx % 3) - 1) * 0.12)) };
+  constructor(public id: string, public role: Role, public idx: number, public w: World, public bus: Bus, public W: Weights, public home = SPEC[role].home) {
+    this.relay = role === 'drone'; const h = placeOf(home); this.place = { edge: h.edge, t: Math.min(0.92, Math.max(0.08, h.t + ((idx % 3) - 1) * 0.12)) };
     const p = edgePoint(this.place.edge, this.place.t); this.x = p.x; this.z = p.z; if (role === 'commander' || role === 'drone') { const f = facility('command'); this.x = f.x + idx * 3; this.z = f.z; }
     if (role === 'logistics') this.cargo.fuel = 1;
   }
@@ -103,7 +105,9 @@ export class Agent implements Endpoint {
   }
   /* ---------- negotiation ---------- */
   private needs(kind: TaskKind) { return kind === 'refuel_hospital' || kind === 'refuel_tower' ? 'fuel' : ['repair_substation', 'power_pump', 'clear_road'].includes(kind) ? 'parts' : null; }
-  target(b: EmBelief): Place { if (b.kind !== 'road' || b.ref === undefined) return { edge: b.edge, t: b.t }; const E = city.edges[b.ref]; for (const n of [E.a, E.b]) for (const a of adj[n]) if (a.edge !== b.ref && !this.roads.get(a.edge)?.blocked) return { edge: a.edge, t: city.edges[a.edge].a === n ? 0.05 : 0.95 }; return { edge: b.edge, t: 0.05 }; }
+  target(b: EmBelief): Place { if (b.rapid && b.kind !== 'road') { // leave room at the kerb for the other crews
+    const L = city.edges[b.edge].len, k = this.role === 'ambulance' ? 21 + (this.idx % 2) * 10 : [-5, 6, -16, -27][this.idx % 4]; return { edge: b.edge, t: Math.min(0.94, Math.max(0.06, b.t + k / L)) }; }
+    if (b.kind !== 'road' || b.ref === undefined) return { edge: b.edge, t: b.t }; const E = city.edges[b.ref]; for (const n of [E.a, E.b]) for (const a of adj[n]) if (a.edge !== b.ref && !this.roads.get(a.edge)?.blocked) return { edge: a.edge, t: city.edges[a.edge].a === n ? 0.05 : 0.95 }; return { edge: b.edge, t: 0.05 }; }
   estimate(kind: TaskKind, b: EmBelief) {
     const need = this.needs(kind); let from = this.place, extra = 0, len = 0; const edges: number[] = [];
     if (need && this.cargo[need] < 1) { const d = placeOf('depot'), p = this.route(d); if (!p) return null; extra = p.cost + 8; from = d; edges.push(...p.edges); }
@@ -218,14 +222,29 @@ export class Agent implements Endpoint {
     this.arrive();
   }
   private arrive() {
-    const j = this.job!, e = this.em(); this.state = 'WORKING'; j.phase = 'work'; j.work = this.w.tick; if (!e) return this.fail('emergency not found');
+    const j = this.job!, e = this.em(); this.state = 'WORKING'; j.phase = 'work'; j.work = j.set = this.w.tick; if (!e) return this.fail('emergency not found');
     if (!j.arrived) { j.arrived = true; this.w.emit('unit_arrived', { id: e.id }, this.id); const actual = (this.w.tick - j.start) / TPS; if (j.promised > 0) { this.w.emit('eta_checked', { promised: j.promised, actual }, this.id); if (j.task) this.say({ performative: 'inform', topic: 'task.status', to: [this.boss], content: { taskId: j.task, arrived: true, promisedSec: +j.promised.toFixed(1), actualSec: +actual.toFixed(1) } }); } }
   }
   private work() {
     const j = this.job!, e = this.em(), w = this.w, dt = 1 / TPS; if (j.kind === 'meet') { if (w.tick - j.work! > 700) this.fail('boat did not arrive'); return; } if (!e) return this.fail('emergency not found');
     const waiting = e.people.filter(p => p.state === 'waiting'), el = (w.tick - j.work!) / TPS;
-    if (e.resolved && !waiting.length && j.kind !== 'rescue') { return this.finish(); }
+    if (e.resolved && !waiting.length && j.kind !== 'rescue' && !(j.kind === 'triage' && this.aboard.length)) { return this.finish(); }
+    const inside = waiting.filter(p => !p.out);
     switch (j.kind) {
+      // Joint fire and rescue work. Injured people are carried out and handed to the ambulance crew at the kerb.
+      case 'blaze': case 'dig': {
+        const f = w.fires.find(q => q.emergency === e.id), hot = !!f && f.intensity > 0; if (e.resolved || (!hot && !inside.length)) { w.resolve(e, this.id); return this.finish({ patients: e.people.filter(p => p.state === 'waiting' && p.out).length }); }
+        if (hot && w.tick - j.set! > 35) { f.fought = w.tick; f.intensity = Math.max(0, f.intensity - (this.role === 'fire' ? 0.021 : 0.014) * dt); }
+        if (inside.length) { if (el >= (j.kind === 'dig' ? 6 : 5)) { const p = inside.sort((a, b) => +b.injured - +a.injured)[0]; j.work = w.tick; w.emit('person_out', { id: e.id, injured: p.injured }, this.id); if (p.injured) p.out = true; else w.save(p, e, this.id); } }
+        this.thought = w.tick - j.set! < 35 ? (j.kind === 'dig' ? 'Setting up lights and cutters' : 'Running out the hoses') : inside.length ? `${j.kind === 'dig' ? 'Digging for' : 'Bringing out'} ${inside.length} trapped` : `Fighting the fire, ${Math.round((f?.intensity ?? 0) * 100)}% left`; return;
+      }
+      case 'triage': {
+        const out = waiting.filter(p => p.out), full = this.aboard.length >= SPEC.ambulance.seats;
+        if (out.length && !full) { this.thought = `Treating ${out.length} at the kerb`; if (el >= 4) { const p = out[0]; p.state = 'aboard'; this.aboard.push(p); e.people = e.people.filter(q => q !== p); j.work = w.tick; } return; }
+        if (this.aboard.length && (full || !inside.length || el > 14)) { this.from = e; j.phase = 'carry'; const to = this.care(); this.state = 'TRANSPORTING'; this.dest = to; if (!this.go(to)) { this.legs = []; this.stuck = w.tick + 40; this.dest = to; } this.thought = `Taking ${this.aboard.length} to ${this.careName}`; return; }
+        if (!waiting.length && !this.aboard.length && (e.resolved || !inside.length && !w.fires.some(q => q.emergency === e.id && q.intensity > 0))) return this.finish();
+        this.thought = 'Standing by for casualties'; return;
+      }
       case 'rescue': case 'medical': {
         const seats = SPEC[this.role].seats; this.thought = `${j.kind === 'medical' ? 'Treating' : 'Boarding'} ${waiting.length} at ${e.label.toLowerCase()}`;
         if (waiting.length && this.aboard.length < seats) { if (el >= (j.kind === 'medical' ? 5 : 2.5)) { const p = waiting.sort((a, b) => +b.injured - +a.injured)[0]; p.state = 'aboard'; this.aboard.push(p); e.people = e.people.filter(q => q !== p); j.work = w.tick; } return; }
@@ -269,7 +288,7 @@ export class Agent implements Endpoint {
     }
     this.aboard = []; j.wait = 0; if (!e || !j.task) { this.job = null; this.state = 'IDLE'; this.dest = undefined; return; }
     if (e.people.some(p => p.state === 'waiting')) { j.phase = 'go'; if (!this.go(this.target(this.ems.get(e.id) ?? emBelief(e, 0.9, w.tick)))) this.fail('cannot return to remaining people'); else this.thought = 'Going back for the others'; return; }
-    w.resolve(e, this.id); this.finish();
+    if (j.kind !== 'triage') w.resolve(e, this.id); this.finish();
   }
   disable(why: string) {
     if (!this.alive) return; this.alive = false; this.state = 'FAILED'; this.legs = []; this.thought = why; this.w.emit('agent_failed', { why, task: this.job?.task }, this.id);
@@ -309,10 +328,10 @@ export class Agent implements Endpoint {
     if (!this.alive) return;
     if (this.state === 'BIDDING' && !this.job && k % 40 === 0) this.state = 'IDLE';
     if (!this.job && !this.legs.length && this.state === 'IDLE' && k % 20 === 0) {
-      if (this.fuel < 0.35) { this.refuel = -1; if (!this.go(placeOf(SPEC[this.role].home))) this.refuel = 0; else this.thought = 'Returning to refuel'; }
+      if (this.fuel < 0.35) { this.refuel = -1; if (!this.go(placeOf(this.home))) this.refuel = 0; else this.thought = 'Returning to refuel'; }
       else if (this.role === 'boat' && w.t > 40 && Math.hypot(this.x - 330, this.z + 130) > 260) { this.thought = 'Staging near the flood basin'; this.go({ edge: facility('firestation').edge, t: 0.3 + 0.2 * (this.idx % 3) }); this.state = 'IDLE'; }
       else if (this.role === 'logistics' && this.cargo.fuel < 1 && w.stock.fuel > 0) { const d = placeOf('depot'); if (Math.hypot(edgePoint(d.edge, d.t).x - this.x, edgePoint(d.edge, d.t).z - this.z) < 25) { w.stock.fuel--; this.cargo.fuel = 1; w.emit('stock', { ...w.stock }, this.id); } else { this.thought = 'Returning to reload'; this.go(d); this.state = 'IDLE'; } }
-      else this.counterOffer();
+      else { this.counterOffer(); if (w.cfg.scenario && w.cfg.scenario !== 'dam' && !this.job) { const h = placeOf(this.home), p = edgePoint(h.edge, h.t); if (Math.hypot(p.x - this.x, p.z - this.z) > 60) { this.go({ edge: h.edge, t: Math.min(0.92, Math.max(0.08, h.t + ((this.idx % 3) - 1) * 0.12)) }); this.state = 'IDLE'; this.thought = 'Heading back to station'; } else this.thought = 'Ready at station'; } }
     }
     if (this.refuel < 0 && !this.legs.length) { this.refuel = w.tick + 100; this.state = 'REFUELLING'; }
   }

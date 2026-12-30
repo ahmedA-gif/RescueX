@@ -1,12 +1,28 @@
 # RESQ-X
 
-A dam fails above a city. The flood takes out the substation, the pumps stop, and the water rises faster. Ten autonomous agents have to contain a disaster that feeds itself, in a live 3D city.
+A tower burns, a building falls, a dam fails. Ten autonomous agents talk, bid for work and run the rescue in a live 3D city, while a film-style camera follows them.
 
 Built for AIDE3313 Agent Based Modeling, Assignment 4.
 
 **[Open the live simulation](https://resq-x-city.vercel.app)** · [API](https://resq-x-api.vercel.app/docs) · [Technical report](docs/RESQ-X_Report.pdf)
 
-![The dam breach](docs/images/dam-breach.jpg)
+![Crews fighting the tower fire](docs/images/tower-fire.jpg)
+
+| | |
+|---|---|
+| ![An apartment block coming down in the earthquake, with messages arcing between agents](docs/images/earthquake.jpg) | ![A fire the player started, with two engines and an ambulance](docs/images/your-disaster.jpg) |
+
+## Five stories
+
+| Story | What happens |
+|---|---|
+| Tower on fire | A gas blast in a riverside tower, with people trapped above the flames |
+| Nine seconds | An earthquake drops three buildings and a bridge. An aftershock follows |
+| The dam fails | The flood takes the streets, then the power, then the radio. This is the scenario used in the experiments |
+| Lights out | The substation explodes and the hospital runs on limited generator fuel |
+| Your disaster | A quiet city with every crew at its station. Click any building, road or bridge to break it |
+
+Only the first events of a story are scripted. Who responds, in what order and by which route is decided by the agents. When a story ends, the same disaster is run again with the other dispatch strategy and both results are shown.
 
 **Main result:** under high load, Contract Net negotiation raised survival by 4.6 percentage points over nearest-unit dispatch (95% interval ±2.8, 10 paired seeds). Under low load there was no clear difference. See the [technical report](docs/RESQ-X_Report.pdf).
 
@@ -36,7 +52,7 @@ cp .env.example .env        # then add your NVIDIA_API_KEY
 
 | | |
 |---|---|
-| Scenario | Dam-break flood with cascading infrastructure failure |
+| Scenario | Dam-break flood with cascading infrastructure failure (experiments), plus three more stories and free play |
 | Agents | 10 in 7 roles: commander, 2 drones, 2 rescue boats, 2 ambulances, fire engine, engineer, logistics (6 or 12 selectable) |
 | Communication | Publish-subscribe, 10 topics, 16 FIPA-style performatives |
 | Coordination | Contract Net negotiation with emergency priority rules |
@@ -46,12 +62,12 @@ cp .env.example .env        # then add your NVIDIA_API_KEY
 
 | Tab | Purpose |
 |---|---|
-| City | The live 3D simulation. Break roads, start fires, cut power, jam radio or disable an agent |
-| Communication | Every message as a 3D packet. Step through an auction and inspect the JSON, meaning and sequence diagram |
+| City | The live 3D simulation. Click a building, road or crew to act on it. **Take the camera** or drag to look around, **Film camera** to hand it back |
+| Messages | Every message as a 3D packet. Step through an auction and inspect the JSON, meaning and sequence diagram |
 | Agents | Compare all agents, then see one agent's beliefs against the truth and why it acted |
-| Analysis | Live measures against past runs and the 310 experiments |
+| Results | Live measures against past runs of the same story and the 310 experiments |
 | Advisor | LangGraph workflow with an NVIDIA model. It suggests, the commander decides |
-| Render lab | 108 rendering techniques with their source files; many can be switched off live |
+| Graphics | 127 rendering techniques with their source files; many can be switched off live |
 
 ## How it works
 
@@ -69,7 +85,7 @@ The language model never controls a vehicle and was not used in the experiments.
 
 ```sh
 cd frontend
-npm test                 # 14 simulation tests, about a minute
+npm test                 # 19 simulation tests, about a minute
 npm run experiments      # 310 runs, about 3 minutes on 8 cores
 cd ../backend
 .venv/bin/python -m pytest -q tests
@@ -79,12 +95,14 @@ Results go to `experiments/results/`: `runs.csv`, `agents.csv`, `summary.json`, 
 
 ## Three-minute demo
 
-1. Press **Break the dam** and watch the breach and the blackout.
-2. Open **Communication**, choose **Walk an auction** and step through the bids.
-3. In **City**, select a boat and disable it. Watch it go silent, be declared lost and have its work re-auctioned.
-4. Disable the commander. Another agent takes command.
-5. Open **Agents** to compare what one agent believes with the truth.
-6. Finish in **Analysis** with negotiation against the nearest-unit baseline.
+1. Start **Tower on fire**. Point out the radio lines: the commander asks, crews bid with their arrival time, the best bid wins.
+2. Watch the crews arrive, bring people out and put the fire out. The end card compares negotiation with nearest-unit dispatch.
+3. Open **Your disaster**, click a building and set it on fire. Then click a fire engine on its way and knock it out. Its work is re-auctioned.
+4. Open **Messages**, choose **Walk an auction** and step through the bids.
+5. Open **Agents** to compare every agent and see what one of them believes against the truth.
+6. Finish in **Results** with the experiments.
+
+Keys: space pauses, F switches the film camera, Escape closes menus.
 
 ## Performance
 

@@ -33,6 +33,8 @@ const make = () => ({
   uTime: { value: 0 }, uPower: { value: new Float32Array([1, 1, 1, 1, 1, 1]) }, uFlood: { value: floodTex }, uLights: { value: bakeLights() }, uNight: { value: 1 }, uWet: { value: 0.75 }, uFlash: { value: 0 },
   uAsphalt: { value: load('asphalt_02') }, uConcrete: { value: load('concrete_wall_006') }, uBrick: { value: load('red_brick_03') }, uGrass: { value: load('grass_path_2') },
   uReflect: { value: null as THREE.Texture | null }, uReflectOn: { value: 0 }, uReflectY: { value: 0 }, uRes: { value: new THREE.Vector2(1, 1) }, uDetail: { value: 1 }, uWind: { value: 1 }, uInterior: { value: 1 }, uStorm: { value: 0 },
+  /** Burning buildings: seed, flame, soot, lowest burning height; and the top of the burning band. */
+  uBurn: { value: Array.from({ length: 14 }, () => new THREE.Vector4(-1, 0, 0, 0)) }, uBurnTop: { value: new Float32Array(14) },
 });
 export const initShared = () => (U ??= make());
 

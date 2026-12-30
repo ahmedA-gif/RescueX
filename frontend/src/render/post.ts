@@ -18,7 +18,7 @@ class CameraBlur extends Effect {
 }
 /** Refractive shimmer above fires. */
 class HeatHaze extends Effect {
-  constructor() { super('HeatHaze', `uniform vec3 uHot[6];uniform float uT;void mainUv(inout vec2 uv){vec2 q=uv;for(int i=0;i<6;i++){vec3 h=uHot[i];if(h.z<=0.)continue;vec2 d=(uv-h.xy)*vec2(1.6,1.);d.y-=h.z*.5;float k=smoothstep(h.z,0.,length(d));q+=k*.0028*vec2(sin(uv.y*160.-uT*9.),cos(uv.x*120.+uT*7.));}uv=q;}
+  constructor() { super('HeatHaze', `uniform vec3 uHot[6];uniform float uT;void mainUv(inout vec2 uv){vec2 q=uv;for(int i=0;i<6;i++){vec3 h=uHot[i];if(h.z<=0.)continue;vec2 d=(uv-h.xy)*vec2(1.6,1.);d.y-=h.z*.5;float k=smoothstep(h.z,0.,length(d));q+=k*.0011*vec2(sin(uv.y*210.-uT*11.+sin(uv.x*47.)*2.),cos(uv.x*170.+uT*8.+sin(uv.y*39.)*2.));}uv=q;}
     void mainImage(const in vec4 i,const in vec2 uv,out vec4 o){o=i;}`, { uniforms: new Map<string, THREE.Uniform>([['uHot', new THREE.Uniform(Array.from({ length: 6 }, () => new THREE.Vector3()))], ['uT', new THREE.Uniform(0)]]) }); }
 }
 export class Post {
@@ -36,5 +36,5 @@ export class Post {
   refresh() { const h = this.q !== 'core', c = this.q === 'cinematic', on = (k: string) => !this.off.has(k); this.ao.enabled = h && on('ssao'); this.passes.haze.enabled = h && on('haze'); this.passes.blur.enabled = c && on('motionblur'); this.passes.dof.enabled = c && on('dof'); this.passes.outline.enabled = this.selected && on('outline'); this.passes.shock.enabled = this.shockOn > 0; this.bloom.blendMode.opacity.value = on('bloom') ? 1 : 0; const u = this.grade.uniforms; u.get('uGrain')!.value = h && on('grain') ? 0.014 : 0; u.get('uVig')!.value = h && on('vignette') ? 0.45 : 0; this.passes.aa.enabled = on('aa'); const last = ['aa', 'grade'].find(k => this.passes[k].enabled)!; for (const p of this.composer.passes) p.renderToScreen = p === this.passes[last]; }
   select(o: THREE.Object3D[]) { const m: THREE.Object3D[] = []; o.forEach(x => x.traverse(y => { if ((y as THREE.Mesh).isMesh && y.name !== 'volumetric') m.push(y); })); this.outline.selection.set(m); const s = m.length > 0; if (s !== this.selected) { this.selected = s; this.refresh(); } }
   explode(p: THREE.Vector3) { this.shock.position.copy(p); this.shock.explode(); this.shockOn = 2.4; this.refresh(); }
-  render(dt: number, t: number, crisis: number, impact: number) { const u = this.grade.uniforms; u.get('uCrisis')!.value = this.off.has('grade') ? 0 : crisis; u.get('uCA')!.value = this.off.has('ca') ? 0 : impact * impact * 0.007; u.get('uTimeG')!.value = t % 10; this.haze.uniforms.get('uT')!.value = t; if (this.shockOn > 0) { this.shockOn -= dt; if (this.shockOn <= 0) this.refresh(); } this.blur.sync(this.cam); this.composer.render(dt); }
+  render(dt: number, t: number, crisis: number, impact: number) { const u = this.grade.uniforms; u.get('uCrisis')!.value = this.off.has('grade') ? 0 : crisis; u.get('uCA')!.value = this.off.has('ca') ? 0 : impact * impact * 0.0028; u.get('uTimeG')!.value = t % 10; this.haze.uniforms.get('uT')!.value = t; if (this.shockOn > 0) { this.shockOn -= dt; if (this.shockOn <= 0) this.refresh(); } this.blur.sync(this.cam); this.composer.render(dt); }
 }

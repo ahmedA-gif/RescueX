@@ -24,11 +24,12 @@ export function buildBuildings(root: THREE.Group) {
   const boxes: { m: THREE.Matrix4; a: number[]; b: number[] }[] = [], trims: THREE.Matrix4[] = [], ac: THREE.Matrix4[] = [], tanks: THREE.Matrix4[] = [], slabs: THREE.Matrix4[] = [], rails: THREE.Matrix4[] = [], masts: THREE.Matrix4[] = [], beacons: THREE.Vector3[] = [], fins: THREE.Matrix4[] = [];
   const tops: { b: Building; y: number; w: number; d: number }[] = [];
   const mass = (b: Building, w: number, d: number, y0: number, h: number, ou = 0, ov = 0, style = b.style) => { const [x, z] = local(b, ou, ov); boxes.push({ m: mat(x, b.base + y0, z, b.rot, w, h, d), a: [style, b.seed, b.district, 0.24 + 0.34 * ((b.seed * 7.3) % 1)], b: [w, h, d, y0] }); const t = 0.35, y = b.base + y0 + h; for (const [px, pz, sx, sz] of [[0, d / 2 - t / 2, w + 0.16, t], [0, -d / 2 + t / 2, w + 0.16, t], [w / 2 - t / 2, 0, t, d + 0.16], [-w / 2 + t / 2, 0, t, d + 0.16]]) { const [ax, az] = local(b, ou + px, ov + pz); trims.push(mat(ax, y - 0.25, az, b.rot, sx, 1.15, sz)); } };
+  const shaft = new Map<number, [number, number, number]>(); const lists = [boxes, trims, slabs, fins, rails, ac, tanks, masts] as any[][], from: number[][] = [];
   for (const b of city.buildings) {
-    const r = new Rng(b.id * 97 + 13); let topW = b.w, topD = b.d, y = b.h;
+    from.push(lists.map(l => l.length)); const r = new Rng(b.id * 97 + 13); let topW = b.w, topD = b.d, y = b.h;
     if (b.h > 55) {
       const pod = 3.4 * r.int(2, 4), k = r.range(0.76, 0.88); mass(b, b.w, b.d, 0, pod, 0, 0, b.style ? 1 : r.chance(0.5) ? 1 : 0);
-      const h1 = Math.round(b.h * r.range(0.6, 0.82) / 3.4) * 3.4 - pod; topW = b.w * k; topD = b.d * k; mass(b, topW, topD, pod, h1);
+      const h1 = Math.round(b.h * r.range(0.6, 0.82) / 3.4) * 3.4 - pod; topW = b.w * k; topD = b.d * k; shaft.set(b.id, [topW, topD, pod + h1]); mass(b, topW, topD, pod, h1);
       const k2 = r.range(0.62, 0.86), ou = r.range(-1, 1) * topW * (1 - k2) * 0.4, h2 = Math.max(6.8, b.h - pod - h1); mass(b, topW * k2, topD * k2, pod + h1, h2, ou, 0); topW *= k2; topD *= k2; y = pod + h1 + h2;
       const [mx, mz] = local(b, ou, 0); const mh = r.range(8, 24); masts.push(mat(mx, b.base + y, mz, 0, 1, mh, 1)); beacons.push(new THREE.Vector3(mx, b.base + y + mh, mz));
       if (b.style === 0) for (const s of [-1, 1]) for (let i = 0; i < 5; i++) { const [fx, fz] = local(b, (i / 4 - 0.5) * b.w * k * 0.98, s * (b.d * k / 2 + 0.18)); fins.push(mat(fx, b.base + pod, fz, b.rot, 0.22, h1, 0.4)); }
@@ -47,12 +48,15 @@ export function buildBuildings(root: THREE.Group) {
   }
   const g = unit(), im = instanced(g, facade(), boxes.map(b => b.m)); im.name = 'buildings';
   g.setAttribute('iA', new THREE.InstancedBufferAttribute(new Float32Array(boxes.flatMap(b => b.a)), 4)); g.setAttribute('iB', new THREE.InstancedBufferAttribute(new Float32Array(boxes.flatMap(b => b.b)), 4)); root.add(im);
-  const con = concrete(0.2, 0x8a867d); root.add(instanced(unit(), con, trims)); root.add(instanced(unit(), con, slabs, false)); root.add(instanced(unit(), con, fins, false));
-  root.add(instanced(unit(), prop(0x232629, 0.5, 0.6, 1), rails, false));
-  const unitAc = mergeGeometries([new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), new THREE.CylinderGeometry(0.3, 0.3, 0.12, 12).translate(0, 1.04, 0)])!; root.add(instanced(unitAc, prop(0x6d7175, 0.55, 0.5, 0.5), ac));
-  const tank = mergeGeometries([new THREE.CylinderGeometry(1.5, 1.5, 2.6, 14).translate(0, 3.2, 0), new THREE.ConeGeometry(1.7, 0.9, 14).translate(0, 4.9, 0), ...[-1, 1].flatMap(a => [-1, 1].map(b => new THREE.BoxGeometry(0.14, 2, 0.14).translate(a, 1, b)))])!; root.add(instanced(tank, prop(0x4b3a2c, 0.9, 0, 0.5), tanks));
-  root.add(instanced(new THREE.CylinderGeometry(0.12, 0.35, 1, 6).translate(0, 0.5, 0), prop(0x55585c, 0.5, 0.7, 0.3), masts));
-  return { mesh: im, beacons, tops };
+  const con = concrete(0.2, 0x8a867d), put = (m: THREE.InstancedMesh) => { root.add(m); return m; }; const mT = put(instanced(unit(), con, trims)), mS = put(instanced(unit(), con, slabs, false)), mF = put(instanced(unit(), con, fins, false));
+  const mR = put(instanced(unit(), prop(0x232629, 0.5, 0.6, 1), rails, false));
+  const unitAc = mergeGeometries([new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), new THREE.CylinderGeometry(0.3, 0.3, 0.12, 12).translate(0, 1.04, 0)])!; const mA = put(instanced(unitAc, prop(0x6d7175, 0.55, 0.5, 0.5), ac));
+  const tank = mergeGeometries([new THREE.CylinderGeometry(1.5, 1.5, 2.6, 14).translate(0, 3.2, 0), new THREE.ConeGeometry(1.7, 0.9, 14).translate(0, 4.9, 0), ...[-1, 1].flatMap(a => [-1, 1].map(b => new THREE.BoxGeometry(0.14, 2, 0.14).translate(a, 1, b)))])!; const mK = put(instanced(tank, prop(0x4b3a2c, 0.9, 0, 0.5), tanks));
+  const mM = put(instanced(new THREE.CylinderGeometry(0.12, 0.35, 1, 6).translate(0, 0.5, 0), prop(0x55585c, 0.5, 0.7, 0.3), masts));
+  const meshes = [im, mT, mS, mF, mR, mA, mK, mM], src = lists.map((l, i) => (i ? l : l.map(q => q.m)) as THREE.Matrix4[]); from.push(lists.map(l => l.length));
+  /** Lower every part of one building by k (0 standing, 1 gone), leaning and breaking up as it goes. */
+  const drop = (id: number, k: number) => { const b = city.buildings[id], a = Math.sin(id * 7.1) > 0 ? 1 : -1, piv = new THREE.Matrix4().makeTranslation(b.x, b.base, b.z), inv = piv.clone().invert(), tilt = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(0.13 * k * a, 0, 0.17 * k * Math.cos(id))), m = new THREE.Matrix4(); meshes.forEach((me, l) => { for (let i = from[id][l]; i < from[id + 1][l]; i++) { if (k >= 1) m.makeScale(0, 0, 0); else { m.copy(piv).multiply(tilt).multiply(inv).multiply(src[l][i]); const loose = l > 1 ? k * k * 5 * Math.sin(i * 12.9) : 0; m.elements[12] += loose; m.elements[13] -= k * k * (b.h + 26) * (l ? 1.04 : 1); m.elements[14] += loose * 0.7; } if (k <= 0) m.copy(src[l][i]); me.setMatrixAt(i, m); } me.instanceMatrix.needsUpdate = true; }); };
+  return { mesh: im, beacons, tops, drop, shaft };
 }
 
 /** Road ribbons that follow the terrain, with junction fans and bridge decks. */
