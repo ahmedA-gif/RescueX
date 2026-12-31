@@ -2,10 +2,12 @@
 import { Rng } from './rng';
 import { city, districtOf, edgePoint, facility, nearestEdge, roadH, groundH, riverX } from './geo';
 import { Water, cellOf, DX, NX } from './water';
+import { Traffic } from './traffic';
+import type { Role } from './types';
 import type { Emergency, EmergencyKind, Person, SimConfig, SimEvent } from './types';
 import { TPS } from './types';
 
-export interface Fire { id: string; building: number; x: number; z: number; intensity: number; emergency: string; site?: string; spread: number; rapid?: number; /** Last tick a crew had water on it. */ fought?: number }
+export interface Fire { id: string; building: number; x: number; z: number; intensity: number; emergency: string; site?: string; spread: number; born?: number; rapid?: number; /** Last tick a crew had water on it. */ fought?: number }
 export interface RoadTruth { depth: number; vel: number; integrity: number; collapsed: boolean }
 export const PARAMS = {
   breachAt: 15, peakQ: 5200, tau: 230, leveeFailAt: 95,
@@ -21,10 +23,11 @@ export class World {
   /** When the dam goes. Only the dam scenario schedules it; elsewhere the operator can cause it. */
   breachT = Infinity; fallen: number[] = []; script: { at: number; run: () => void }[] = [];
   stock = { fuel: 7, parts: 7 }; jam = false; surge = 0; breached = false; leveeFailed = [false, false];
+  /** Road rules, only where the city can also recover. */ traffic?: Traffic; /** Units an engineer has just repaired, and help asked for from the next city. */ fixed: string[] = []; aid: { at: number; role: Role; edge: number; t: number }[] = []; private supply = 0;
   private rng: Rng; private groups: { b: number; people: Person[]; depth: number; done: boolean }[] = []; private sched: { at: number; b: number; kind: 'medical' | 'fire' }[] = [];
   private eid = 0; private fid = 0; private pumpCells: number[][]; private hospitalPeople: Person[]; private hospEm?: Emergency;
   constructor(public cfg: SimConfig) {
-    this.rng = new Rng(cfg.seed * 7919 + 11);
+    this.rng = new Rng(cfg.seed * 7919 + 11); if (this.live) this.traffic = new Traffic();
     this.roads = city.edges.map(() => ({ depth: 0, vel: 0, integrity: 1, collapsed: false }));
     this.breachT = (cfg.scenario ?? 'dam') === 'dam' ? PARAMS.breachAt : Infinity;
     const r = this.rng, hi = cfg.load === 'high';
@@ -45,6 +48,8 @@ export class World {
   person(injured: boolean): Person { return { hp: 0, limit: this.rng.exp() + 0.12, injured, state: 'waiting' }; }
   emit(type: string, data: Record<string, any> = {}, agent?: string) { this.log.push({ tick: this.tick, type, agent, data }); }
   get t() { return this.tick / TPS; }
+  /** Stories and free play: the city can be repaired. The experiments leave the scenario out and keep the original rules. */
+  get live() { return this.cfg.scenario !== undefined; }
 
   addEmergency(kind: EmergencyKind, x: number, z: number, people: Person[], label: string, extra: Partial<Emergency> = {}): Emergency {
     const n = extra.edge !== undefined ? { edge: extra.edge, t: extra.t! } : nearestEdge(x, z);
@@ -77,14 +82,14 @@ export class World {
     this.emit('building_collapsed', { building, why }); const e = this.addEmergency('rubble', b.x, b.z, people, 'People under rubble', { building, rapid }); if (carried) this.emit('people_at_risk', { n: -carried, id: e.id });
   }
   /** Nothing left to happen and nobody left to help. */
-  get quiet() { return !this.script.length && this.emergencies.every(e => (e.resolved || e.kind === 'road') && !e.people.some(p => p.state === 'waiting' || p.state === 'aboard')) && !this.fires.some(f => f.intensity > 0); }
+  get quiet() { return !this.script.length && !this.aid.length && this.emergencies.every(e => (e.resolved || (e.kind === 'road' && !this.live)) && !e.people.some(p => p.state === 'waiting' || p.state === 'aboard')) && !this.fires.some(f => f.intensity > 0); }
   ignite(building: number, site?: string, rapid?: number) {
     if (!site && this.fallen.includes(building)) return;
     const b = city.buildings[building], f = site ? facility(site) : null, x = f ? f.x : b.x, z = f ? f.z : b.z;
     if (this.fires.some(q => (site ? q.site === site : q.building === building && !q.site) && q.intensity > 0)) return;
     const people = site ? [] : Array.from({ length: rapid === 2 ? this.rng.int(7, 9) : rapid ? this.rng.int(2, 4) : this.rng.int(1, 4) }, () => this.person(this.rng.chance(0.3)));
     const e = this.addEmergency('fire', x, z, people, site ? 'Substation fire' : 'Building fire', { building: site ? undefined : building, asset: site, rapid });
-    this.fires.push({ rapid, id: `fire-${++this.fid}`, building: site ? -1 : building, x, z, intensity: rapid ? 0.5 : 0.25, emergency: e.id, site, spread: this.rng.exp() });
+    this.fires.push({ rapid, id: `fire-${++this.fid}`, building: site ? -1 : building, x, z, born: this.t, intensity: rapid ? 0.5 : 0.25, emergency: e.id, site, spread: this.rng.exp() });
   }
   tripSubstation(cause: string) {
     if (this.sub.tripped) return; this.sub = { on: false, tripped: true, repaired: false };
@@ -105,7 +110,7 @@ export class World {
     const r = this.roads[edge]; if (r.collapsed) return; r.collapsed = true; r.integrity = 0;
     const p = edgePoint(edge, 0.5), E = city.edges[edge];
     // Only bridges and the streets serving critical sites become repair jobs; other streets are simply lost.
-    if (E.bridge || why === 'operator' || city.facilities.some(f => f.edge === edge)) this.addEmergency('road', p.x, p.z, [], `${E.name} collapsed`, { ref: edge, edge, t: 0.5 });
+    if (this.live || E.bridge || why === 'operator' || city.facilities.some(f => f.edge === edge)) this.addEmergency('road', p.x, p.z, [], `${E.name} collapsed`, { ref: edge, edge, t: 0.5 });
     this.emit('road_collapsed', { edge, name: E.name, why });
   }
   failLevee(i: number) {
@@ -130,12 +135,26 @@ export class World {
   }
   private stepWater(t: number) {
     const P = PARAMS; let q = 260;
-    if (this.breached) q += P.peakQ * Math.min(1, (t - this.breachT) / 30) * Math.exp(-Math.max(0, t - this.breachT - 70) / P.tau);
+    if (this.breached) q += P.peakQ * Math.min(1, (t - this.breachT) / 30) * Math.exp(-Math.max(0, t - this.breachT - 70) / (this.live ? 60 : P.tau));
+    // Once the wave has passed the streets drain by themselves, and much faster with the pumps running.
+    if (this.live) this.water.drain = this.breached && this.surge <= 0 && t > this.breachT + 125 ? 0.006 + 0.008 * this.pumps.filter(p => p.on).length : 0;
     if (this.surge > 0) { q += 3200; this.surge -= 0.5; }
     this.water.step(0.5, q, 2.2e-6, this.pumps.map((p, i) => ({ cells: this.pumpCells[i], q: p.on ? P.pumpQ : 0 })));
   }
+  /** Work that remains after the emergency: rebuild what fell, and keep the depot supplied from outside. */
+  private recover() {
+    for (const b of this.fallen) if (!this.emergencies.some(e => e.building === b && ((!e.resolved && (e.kind === 'rubble' || e.kind === 'rebuild')) || e.people.some(p => p.state === 'waiting'))) && !this.script.length) { const q = city.buildings[b]; this.addEmergency('rebuild', q.x, q.z, [], 'Building to rebuild', { building: b }); }
+    if (++this.supply >= 18) { this.supply = 0; const s = this.stock; if (s.fuel < 8 || s.parts < 8) { s.fuel = Math.min(8, s.fuel + 1); s.parts = Math.min(8, s.parts + 2); this.emit('stock', { ...s }); } }
+  }
+  raise(b: number, agent?: string) { this.fallen = this.fallen.filter(q => q !== b); this.emit('restored', { asset: 'building', building: b }, agent); }
+  /** How much of the city works, 0 to 100. Falls with every loss and returns to 100 when the last repair is done. */
+  health(lost: number) {
+    const f = this.fires.filter(q => q.intensity > 0).length, down = this.roads.filter(r => r.collapsed).length, wet = this.roads.filter(r => !r.collapsed && r.depth > 0.3).length;
+    const loss = (this.sub.on ? 0 : 16) + this.pumps.filter(p => !p.on).length * 3 + (this.hospital.power ? 0 : this.hospital.fuel > 0 ? 5 : 12) + (this.tower.up ? 0 : 6) + Math.min(18, down * 3) + Math.min(20, wet * 0.35) + Math.min(20, this.fallen.length * 5) + Math.min(20, f * 4) + Math.min(12, lost * 3) + Math.min(10, this.emergencies.filter(e => !e.resolved && ['medical', 'handover', 'rubble', 'flood'].includes(e.kind)).length * 2);
+    return Math.max(4, Math.round(100 - loss));
+  }
   private stepSlow() {
-    const w = this.water, rng = this.rng;
+    const w = this.water, rng = this.rng, t = this.t;
     city.edges.forEach((e, i) => {
       const r = this.roads[i]; let mx = 0, v = 0;
       if (e.bridge) { const m = edgePoint(i, 0.5), s = w.surface(m.x, m.z); mx = Math.max(0, s - roadH(i, 0.5) + 0.9); v = w.vel(m.x, m.z); const load = s - (-m.z * 0.0035) + 1.2; if (load > 0 && v > 2.5) r.integrity -= 0.0011 * load * (v - 2) * (1 + ((i * 7) % 5) / 5); }
@@ -145,13 +164,14 @@ export class World {
     for (const g of this.groups) if (!g.done) { const b = city.buildings[g.b]; if (w.depth(b.x, b.z) > g.depth) { g.done = true; this.addEmergency('flood', b.x, b.z, g.people, 'People trapped by water', { building: g.b }); } }
     const s = facility('substation'); let sd = 0; for (const [a, b] of [[0, 0], [20, 0], [-20, 0], [0, 20], [0, -20]]) sd = Math.max(sd, w.depth(s.x + a, s.z + b));
     if (sd > PARAMS.substationTrip && this.sub.on && !this.sub.repaired) this.tripSubstation('Floodwater');
+    if (this.live) this.recover();
     // Fire growth, spread and burn-out
     for (const f of [...this.fires]) {
-      if (f.intensity <= 0) continue;
+      if (f.intensity <= 0) continue; if (this.live && t - (f.born ?? t) > 240) { f.intensity = Math.max(0, f.intensity - 0.012); continue; } // nothing left to burn
       f.intensity = Math.min(1, f.intensity + (f.rapid ? (f.fought && this.tick - f.fought < 15 ? 0.004 : 0.012) : 0.006));
       if (f.intensity > 0.6 && !f.site) {
-        f.spread -= 0.0065 * f.intensity;
-        if (f.spread <= 0) { f.spread = rng.exp() + 0.4; const near = city.buildings.filter(b => b.id !== f.building && Math.hypot(b.x - f.x, b.z - f.z) < 42 && !this.fires.some(q => q.building === b.id)); if (near.length && this.fires.filter(q => q.intensity > 0).length < 14) { this.emit('fire_spread', { from: f.building }); this.ignite(rng.pick(near).id, undefined, f.rapid ? 1 : undefined); } }
+        f.spread -= (this.live ? 0.0035 : 0.0065) * f.intensity;
+        if (f.spread <= 0) { f.spread = rng.exp() + 0.4; const near = city.buildings.filter(b => b.id !== f.building && Math.hypot(b.x - f.x, b.z - f.z) < 42 && !this.fires.some(q => q.building === b.id)); if (near.length && this.fires.filter(q => q.intensity > 0).length < (this.live ? 7 : 14)) { this.emit('fire_spread', { from: f.building }); this.ignite(rng.pick(near).id, undefined, f.rapid ? 1 : undefined); } }
       }
     }
     // Hazard to people. Death happens when accumulated exposure passes a person's own threshold.

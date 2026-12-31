@@ -3,7 +3,9 @@ import { Sim, defaultConfig } from './sim';
 import { validate } from './bus';
 import { plan } from './nav';
 import { city } from './geo';
-import type { SimConfig } from './types';
+import type { Command, SimConfig } from './types';
+import { HALF, WIDE, onRoad } from './traffic';
+import type { Agent } from './agent';
 
 const run = (o: Partial<SimConfig> = {}, seed = 42, before?: (s: Sim) => void) => { const s = new Sim({ ...defaultConfig(seed), ...o }); before?.(s); while (!s.ended) { s.step(); } return s; };
 const digest = (s: Sim) => JSON.stringify(s.world.log).length + ':' + JSON.stringify(s.metrics());
@@ -42,6 +44,25 @@ describe('stories', () => {
     s.command({ type: 'ignite', building: 360 }); const t0 = s.tick; while (!s.ended) s.step(); const L = s.world.log.filter(e => e.tick >= t0), rep = L.find(e => e.type === 'emergency_reported')!; expect(rep.tick - t0).toBeLessThan(40);
     const on = new Set(L.filter(e => e.type === 'unit_arrived').map(e => e.agent!.split('-')[0])), engines = new Set(L.filter(e => e.type === 'award' && String(e.data.winner).startsWith('fire')).map(e => e.data.winner)); expect(on.has('fire') && on.has('ambulance')).toBe(true); expect(engines.size).toBeGreaterThanOrEqual(2); expect(L.some(e => e.type === 'emergency_resolved')).toBe(true);
   });
-  it('sends rescue crews to a building the operator brings down, and moves people already inside it', () => { const s = new Sim({ ...defaultConfig(5), scenario: 'sandbox', duration: 260 }); s.command({ type: 'ignite', building: 360 }); for (let i = 0; i < 40; i++) s.step(); s.command({ type: 'demolish', building: 360 }); while (!s.ended) s.step(); const m = s.metrics(); expect(s.world.fallen).toContain(360); expect(m.saved + m.dead).toBe(m.atRisk); expect(s.world.log.some(e => e.type === 'award' && s.world.log.some(q => q.type === 'task_created' && q.data.task === e.data.task && q.data.kind === 'dig'))).toBe(true); });
+  it('sends rescue crews to a building the operator brings down, and moves people already inside it', () => { const s = new Sim({ ...defaultConfig(5), scenario: 'sandbox', duration: 260 }); s.command({ type: 'ignite', building: 360 }); for (let i = 0; i < 40; i++) s.step(); s.command({ type: 'demolish', building: 360 }); while (!s.ended) s.step(); const m = s.metrics(); expect(s.world.log.some(e => e.type === 'building_collapsed' && e.data.building === 360)).toBe(true); expect(m.saved + m.dead).toBe(m.atRisk); expect(s.world.log.some(e => e.type === 'award' && s.world.log.some(q => q.type === 'task_created' && q.data.task === e.data.task && q.data.kind === 'dig'))).toBe(true); });
   it('leaves the city dry unless the dam is broken', () => { const s = run({ scenario: 'sandbox', duration: 60 }); expect(s.world.breached).toBe(false); const d = new Sim({ ...defaultConfig(1), scenario: 'sandbox', duration: 200 }); d.command({ type: 'breach' }); while (!d.ended) d.step(); expect(d.world.breached).toBe(true); expect(Math.max(...d.world.roads.map(r => r.depth))).toBeGreaterThan(0.5); });
+});
+
+/** Do the outlines of two vehicles touch? */
+const shape = (a: Agent) => { const c = Math.cos(a.heading), n = Math.sin(a.heading); return { x: a.x - c * a.lat, z: a.z + n * a.lat, f: [n, c], r: [c, -n], l: HALF[a.role], w: WIDE[a.role] }; };
+const touch = (p: Agent, q: Agent) => { const A = shape(p), B = shape(q), dx = B.x - A.x, dz = B.z - A.z; if (dx * dx + dz * dz > 120) return false; for (const ax of [A.f, A.r, B.f, B.r]) { const e = (o: typeof A) => o.l * Math.abs(o.f[0] * ax[0] + o.f[1] * ax[1]) + o.w * Math.abs(o.r[0] * ax[0] + o.r[1] * ax[1]); if (Math.abs(dx * ax[0] + dz * ax[1]) > e(A) + e(B) - 0.05) return false; } return true; };
+describe('recovery of the whole city', () => {
+  const bridge = city.edges.find(e => e.bridge)!.id;
+  const all: [number, Command][] = [[5, { type: 'quake' }], [15, { type: 'cutpower' }], [25, { type: 'breach' }], [35, { type: 'ignite', building: 200 }], [40, { type: 'collapse', edge: bridge }], [45, { type: 'casualty', building: 300 }], [60, { type: 'disable', agent: 'fire-1' }], [70, { type: 'disable', agent: 'engineer-1' }]];
+  const play = (o: Partial<SimConfig>, cmds: [number, Command][] = []) => { const s = new Sim({ ...defaultConfig(42), ...o }); let i = 0, bump = 0; while (!s.ended) { while (i < cmds.length && s.world.t >= cmds[i][0]) s.command(cmds[i++][1]); s.step(); const g = s.agents.filter(onRoad); for (let a = 0; a < g.length; a++) for (let b = a + 1; b < g.length; b++) if (touch(g[a], g[b])) bump++; } return { s, bump }; };
+  it('repairs everything after every disaster at once, with backup crews, and vehicles never overlap', () => {
+    const { s, bump } = play({ scenario: 'sandbox', duration: 900 }, all), w = s.world, L = w.log;
+    expect(s.snapshot().health).toBe(100); expect(w.sub.on).toBe(true); expect(w.roads.every(r => !r.collapsed)).toBe(true); expect(w.fallen).toHaveLength(0); expect(w.emergencies.filter(e => !e.resolved)).toHaveLength(0); expect(s.agents.every(a => a.alive)).toBe(true);
+    expect(L.some(e => e.type === 'backup_arrived')).toBe(true); expect(L.some(e => e.type === 'backup_left')).toBe(true); expect(L.some(e => e.type === 'city_recovered')).toBe(true); expect(bump).toBeLessThan(15); const m = s.metrics(); expect(m.saved + m.dead).toBe(m.atRisk);
+  });
+  it('keeps vehicles apart and ends with a working city in every story', () => { for (const [scenario, duration] of [['inferno', 420], ['quake', 600], ['blackout', 420], ['dam', 1100]] as const) { const { s, bump } = play({ scenario, duration }); expect(bump).toBeLessThan(15); expect(s.world.t).toBeLessThan(duration - 1); expect(s.snapshot().health).toBe(100); } });
+  it('repairs a broken-down crew, and the commander takes the board back', () => {
+    const { s } = play({ scenario: 'sandbox', duration: 260 }, [[10, { type: 'disable', agent: 'commander' }], [12, { type: 'disable', agent: 'fire-2' }]]); const ch = s.world.log.filter(e => e.type === 'commander_changed');
+    expect(s.agents.every(a => a.alive)).toBe(true); expect(ch.length).toBe(2); expect(ch[1].data.to).toBe('commander'); expect(s.world.log.some(e => e.type === 'task_completed' && e.data.kind === 'recover_unit')).toBe(true); expect(s.agents.filter(a => a.mind)).toHaveLength(1);
+  });
 });

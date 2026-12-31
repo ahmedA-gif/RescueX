@@ -17,7 +17,7 @@ interface Mover { pts: [number, number, number][]; i: number; x: number; y: numb
 export function siteOf(e: { x: number; z: number; edge: number; et: number; building?: number }): Site {
   const K = edgePoint(e.edge, e.et), b = e.building !== undefined ? city.buildings[e.building] : null; let fx = e.x, fz = e.z;
   if (b) { const dx = K.x - b.x, dz = K.z - b.z, c = Math.cos(b.rot), s = Math.sin(b.rot), u = Math.max(-b.w / 2, Math.min(b.w / 2, dx * c - dz * s)), v = Math.max(-b.d / 2, Math.min(b.d / 2, dx * s + dz * c)); fx = b.x + u * c + v * s; fz = b.z - u * s + v * c; }
-  let nx = K.x - fx, nz = K.z - fz; const L = Math.hypot(nx, nz) || 1; nx /= L; nz /= L; if (!b) { const k = Math.min(L * 0.5, 14); fx += nx * k; fz += nz * k; }
+  let nx = K.x - fx, nz = K.z - fz; if (Math.hypot(nx, nz) < 0.5) { const E = city.edges[e.edge], A = city.nodes[E.a], B = city.nodes[E.b]; nx = -(B.z - A.z) / E.len; nz = (B.x - A.x) / E.len; } const L = Math.hypot(nx, nz) || 1; nx /= L; nz /= L; if (!b) { const k = Math.min(L * 0.5, 14); fx += nx * k; fz += nz * k; }
   return { fx, fz, nx, nz, tx: -nz, tz: nx, y: groundH(fx, fz) + 0.25, h: b?.h ?? 9, b: b?.id ?? -1 };
 }
 const hoseMat = () => new THREE.MeshStandardMaterial({ color: 0xb9a878, roughness: 0.75 });
@@ -49,7 +49,7 @@ export class Response {
   private carry(id: string, s: Site, n: number) { this.mover({ pts: [this.door(s), [s.fx + s.nx * 3.6, s.y, s.fz + s.nz * 3.6], this.spot(s, Math.max(0, n - 1))], sp: 2.1, helper: true, stay: 0, done: () => this.lying.set(id, Math.max(this.lying.get(id) ?? 0, n)) }); }
 
   private stage(a: Ag, u: Live, e: Em): Scene {
-    const s = siteOf(e), g = u.group.position, men: Man[] = [], side = (g.x - s.fx) * s.tx + (g.z - s.fz) * s.tz; const D = Math.max(6, Math.hypot(g.x - s.fx, g.z - s.fz));
+    let s = siteOf(e); const g = u.group.position, men: Man[] = []; if (a.kind === 'clear_road') { const f = Math.sin(u.th), q = Math.cos(u.th), fx = g.x + f * 10, fz = g.z + q * 10; s = { fx, fz, nx: -f, nz: -q, tx: q, tz: -f, y: groundH(fx, fz) + 0.25, h: 4, b: -1 }; } const side = (g.x - s.fx) * s.tx + (g.z - s.fz) * s.tz; const D = Math.max(6, Math.hypot(g.x - s.fx, g.z - s.fz));
     const man = (job: Man['job'], out: number, along: number, pose: Pose, kit: Kit, face?: [number, number]) => men.push({ x: g.x - s.nx * 1.8 + (Math.random() - 0.5) * 2, z: g.z - s.nz * 1.8 + (Math.random() - 0.5) * 2, gx: s.fx + s.nx * out + s.tx * along, gz: s.fz + s.nz * out + s.tz * along, face: face ?? [s.fx, s.fz], pose, kit, job, ph: Math.random() * 6, seed: Math.random(), yaw: 0, there: 0, hide: 0, leg: 0 });
     const k = a.kind!;
     if (k === 'blaze' || k === 'extinguish') { if (u.role !== 'boat') { const o = Math.min(D * 0.55, 7.5); man('hose', o, side * 0.8 - 3.2, Pose.Hose, Kit.Fire); man('hose', o, side * 0.8 + 3.2, Pose.Hose, Kit.Fire); man('entry', 1, side * 0.15, Pose.Idle, Kit.Fire); man('entry', 1, side * 0.15 + 0.8, Pose.Idle, Kit.Fire); man('pump', D - 1.9, side - 1, Pose.Kneel, Kit.Fire, [g.x, g.z]); } }

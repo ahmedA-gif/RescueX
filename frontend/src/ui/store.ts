@@ -50,20 +50,20 @@ export const useStore = create<S>((set, get) => ({
 }));
 function onMessage(d: any, set: (p: Partial<S>) => void, get: () => S) {
   const E = live.engine;
-  if (d.type === 'water') { const w = { tick: d.tick, h: d.h, b: d.b, s: d.s }; live.latest = w; const gap = d.tick - (live.water[live.water.length - 1]?.tick ?? -1e9); if (gap >= (get().snap?.breached ? 50 : 600)) live.water.push(w); if (get().replay === null) { E?.setWater(d.h, d.b, d.s, fresh); } return; }
+  if (d.type === 'water') { const w = { tick: d.tick, h: d.h, b: d.b, s: d.s }; live.latest = w; const gap = d.tick - (live.water[live.water.length - 1]?.tick ?? -1e9); if (gap >= (get().snap?.breached ? 50 : 600)) { live.water.push(w); if (live.water.length > 90) live.water = live.water.filter((_, i) => i % 2 === 0 || i > 80); } if (get().replay === null) { E?.setWater(d.h, d.b, d.s, fresh); } return; }
   if (d.type === 'mind') { set({ mind: d.mind }); return; }
   if (d.type === 'state') {
     const s = d.snap as Snapshot; if (get().replay === null) { E?.apply(s, fresh); fresh = false; }
-    if (s.tick - frameAt >= 10) { frameAt = s.tick; live.frames.push({ snap: s, metrics: d.metrics }); }
-    const p: Partial<S> = { snap: s, metrics: d.metrics, agentMetrics: d.agentMetrics, mind: d.mind ?? (get().sel ? get().mind : null) }; if (get().replay === null) p.view = s;
+    if (s.tick - frameAt >= 10 && (d.metrics || get().metrics)) { frameAt = s.tick; live.frames.push({ snap: s, metrics: d.metrics ?? get().metrics }); if (live.frames.length > 900) live.frames = live.frames.filter((_, i) => i % 2 === 0); }
+    const p: Partial<S> = { snap: s, ...(d.metrics ? { metrics: d.metrics, agentMetrics: d.agentMetrics } : {}), mind: d.mind ?? (get().sel ? get().mind : null) }; if (get().replay === null) p.view = s;
     if (get().replay === null) { for (const e of d.events) { E?.event(e); sound.event(e); } const add: Line[] = []; for (const m of d.messages as Message[]) { if (['cfp', 'propose', 'accept-proposal', 'request', 'disconfirm', 'failure'].includes(m.performative)) E?.message(m, PERF[m.performative].c); const l = radio(m); if (l) add.push(l); } if (add.length) p.lines = [...get().lines, ...add].slice(-40); }
     if (d.events.length) p.events = [...get().events, ...d.events].slice(-900); if (d.messages.length) p.messages = [...get().messages, ...d.messages].slice(-4000);
-    if (s.t - seriesAt >= 5) { seriesAt = s.t; const m = d.metrics as Metrics; p.series = [...get().series, { t: Math.round(s.t), completion: +m.completionRate.toFixed(1), survival: +m.survival.toFixed(1), response: +m.avgResponse.toFixed(1), util: +m.utilisation.toFixed(1) }]; }
+    if (s.t - seriesAt >= 5) { seriesAt = s.t; const m = (d.metrics ?? get().metrics) as Metrics; if (m) p.series = [...get().series, { t: Math.round(s.t), completion: +m.completionRate.toFixed(1), survival: +m.survival.toFixed(1), response: +m.avgResponse.toFixed(1), util: +m.utilisation.toFixed(1) }]; }
     set(p); if (get().belief && d.mind) E?.showBelief(d.mind.roads); return;
   }
   if (d.type === 'done') {
     const c = d.cfg as SimConfig, r: RunRecord = { id: `run-${Date.now().toString(36)}`, at: new Date().toISOString(), scenario: runName(c.scenario), label: d.failures.length ? 'Failure' : 'Normal', agents: c.agents, load: c.load, seed: c.seed, policy: policyOf(c), duration: c.duration, metrics: d.metrics, agentMetrics: d.agentMetrics, failures: d.failures, source: 'live', series: get().series.filter((_, i) => i % 3 === 0).map(q => [q.t, q.survival, q.completion, q.response, q.util]) };
-    const runs = [r, ...get().runs]; save(runs); set({ runs, playing: false, ended: true, card: true }); compare(c, get, set);
+    const runs = [r, ...get().runs]; save(runs); set({ runs, playing: false, ended: true, card: false }); setTimeout(() => { if (get().ended && get().runs[0]?.id === r.id) set({ card: true }); }, get().events.slice(-40).some(e => e.type === 'city_recovered') ? 3300 : 400); compare(c, get, set);
     fetch(`${API}/api/runs`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...r, series: undefined }) }).then(q => { if (q.ok) { const u = get().runs.map(x => x.id === r.id ? { ...x, synced: true } : x); save(u); set({ runs: u }); } }).catch(() => { /* stays in this browser */ });
   }
 }

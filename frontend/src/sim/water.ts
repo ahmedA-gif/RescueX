@@ -11,7 +11,7 @@ export class Water {
   qx = new Float32Array((NX + 1) * NZ); qz = new Float32Array(NX * (NZ + 1));
   speed = new Float32Array(NX * NZ); peak = new Float32Array(NX * NZ);
   inflow: number[] = []; outflow: number[] = []; river = new Uint8Array(NX * NZ);
-  volumeIn = 0; volumeOut = 0;
+  volumeIn = 0; volumeOut = 0; /** Extra drainage of the streets in m/s, used once the flood wave has passed. */ drain = 0;
   constructor() {
     for (let j = 0; j < NZ; j++) for (let i = 0; i < NX; i++) {
       const x = X0 + (i + 0.5) * DX, z = Z0 + (j + 0.5) * DX, k = j * NX + i, a = Math.abs(x - riverX(z));
@@ -46,7 +46,7 @@ export class Water {
     for (let j = 0; j < NZ; j++) for (let i = 0; i < NX; i++) {
       const k = j * NX + i, f = j * (NX + 1) + i;
       let v = h[k] + c * (qx[f] - qx[f + 1] + qz[k] - qz[k + NX]) + rain * dt;
-      if (!this.river[k]) v -= 1.2e-5 * dt; // soil and gully losses
+      if (!this.river[k]) v -= (1.2e-5 + this.drain) * dt; // soil and gully losses
       h[k] = v > 0 ? v : 0;
       if (h[k] > 0.02) { const u = 0.5 * (qx[f] + qx[f + 1]) / h[k], w = 0.5 * (qz[k] + qz[k + NX]) / h[k]; this.speed[k] = Math.min(7, Math.hypot(u, w)); } else this.speed[k] = 0;
       if (h[k] > this.peak[k]) this.peak[k] = h[k];

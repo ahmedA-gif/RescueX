@@ -25,6 +25,9 @@ export class Director {
       case 'quake': { const b = city.buildings[d.first]; this.queue = []; this.cue({ kind: 'orbit', prio: 5, secs: 6.5, at: new THREE.Vector3(b.x, b.base + b.h * 0.42, b.z), r: 58 + b.h, h: 9, skip: b.id }); break; }
       case 'levee_failed': this.cue({ kind: 'crane', prio: 3, secs: 5, at: new THREE.Vector3(d.x, 3, d.z) }); break;
       case 'road_collapsed': if (city.edges[d.edge].bridge) { const E = city.edges[d.edge], a = city.nodes[E.a], b = city.nodes[E.b]; this.cue({ kind: 'orbit', prio: 4, secs: 4.5, at: new THREE.Vector3((a.x + b.x) / 2, 3, (a.z + b.z) / 2), r: 72, h: 24 }); } break;
+      case 'backup_arrived': this.cue({ kind: 'chase', prio: 2, secs: 4.5, unit: e.agent }); break;
+      case 'restored': if (d.building !== undefined) { const b = city.buildings[d.building]; this.cue({ kind: 'orbit', prio: 2, secs: 5, at: new THREE.Vector3(b.x, b.base + b.h * 0.5, b.z), r: 55 + b.h, h: 22, skip: b.id }); } break;
+      case 'city_recovered': this.queue = []; this.cue({ kind: 'orbit', prio: 5, secs: 9, at: new THREE.Vector3(-40, 20, -20), r: 390, h: 150 }); break;
       case 'agent_failed': this.cue({ kind: 'orbit', prio: 4, secs: 4, unit: e.agent }); break;
     }
   }

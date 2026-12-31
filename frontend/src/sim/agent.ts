@@ -10,12 +10,15 @@ import { PARAMS, type World } from './world';
 import type { AgentState, Bid, Decision, Emergency, Message, Person, RoadBelief, Role, TaskKind, Weights } from './types';
 import { TPS } from './types';
 import type { CommanderMind } from './commander';
+import { laneOf, type Car } from './traffic';
 
 export const CAP: Record<TaskKind, Partial<Record<Role, number>>> = {
   rescue: { boat: 1, fire: 0.35 }, medical: { ambulance: 1 }, extinguish: { fire: 1 }, repair_substation: { engineer: 1 }, power_pump: { engineer: 1 },
   clear_road: { engineer: 0.9 }, refuel_hospital: { logistics: 1, engineer: 0.55 }, refuel_tower: { logistics: 1, engineer: 0.55 },
   // Joint responses. Boats carry a pump, so they can fight a fire that floodwater has cut off from the engines.
   blaze: { fire: 1, boat: 0.45 }, dig: { fire: 1, engineer: 0.7 }, triage: { ambulance: 1 },
+  // Recovery: put the city and the other agents back together.
+  rebuild: { engineer: 1, logistics: 0.6 }, recover_unit: { engineer: 1, logistics: 0.6 },
 };
 export const SPEC: Record<Role, { speed: number; range: number; sense: number; seats: number; goal: string; home: string }> = {
   commander: { speed: 0, range: 1e9, sense: 60, seats: 0, goal: 'Minimise expected deaths across the city', home: 'command' },
@@ -32,12 +35,14 @@ interface Job { task?: string; token: number; em?: string; kind: TaskKind | 'mee
 export const placeOf = (key: string): Place => { const f = facility(key); return { edge: f.edge, t: f.t }; };
 export const emBelief = (e: Emergency, confidence: number, tick: number, people = e.people.filter(p => p.state === 'waiting').length): EmBelief => ({ id: e.id, kind: e.kind, x: e.x, z: e.z, edge: e.edge, t: e.t, people, injured: e.people.filter(p => p.injured && p.state === 'waiting').length, confidence, tick, closed: false, asset: e.asset, ref: e.ref, label: e.label, district: e.district, ...(e.rapid ? { rapid: e.rapid } : {}) });
 
-export class Agent implements Endpoint {
+export class Agent implements Endpoint, Car {
   x = 0; z = 0; heading = 0; speed = 0; alive = true; relay: boolean; inbox: Message[] = []; state: AgentState = 'IDLE';
   place: Place; legs: Leg[] = []; dest?: Place; fuel = 1; aboard: Person[] = []; from?: Emergency; cargo = { fuel: 0, parts: 2, water: 90 }; job: Job | null = null;
   roads = new Map<number, RoadBelief>(); ems = new Map<string, EmBelief>(); peers = new Map<string, PeerBelief>(); knownTasks = new Map<string, { id: string; em: string; kind: TaskKind; winner?: string; eta: number; tick: number; route: number[]; done?: boolean; priority: number }>();
   infra = { substation: true, hospitalFuel: PARAMS.hospitalFuel, tower: true }; boss = 'commander'; heard = new Map<string, number>(); delay = new Float32Array(6).fill(1); fails = new Map<string, number>();
   decision: Decision | null = null; decisions: Decision[] = []; thought = 'Standing by'; dist = 0; stuck = 0; flyTo: { x: number; z: number; why: string; em?: string; msg?: Message } | null = null; mind: CommanderMind | null = null; scanned = new Map<number, number>();
+  /** Position on the road: which way it faces along the street, how far right of the centre line, and the kerb slot it is heading for. */
+  dir = 1; lat = 2.75; want = 2.75; slot: Car['slot'] = null; hold = 0; /** Backup crew that has gone home. */ away = false; reserve = false; private turning = 0; private parkAt = -1; downAt = 0;
   challenged = new Set<string>(); private legStart = 0; private refuel = 0; hist: { sent: string[]; got: string[] } = { sent: [], got: [] }; asked = 0;
   constructor(public id: string, public role: Role, public idx: number, public w: World, public bus: Bus, public W: Weights, public home = SPEC[role].home) {
     this.relay = role === 'drone'; const h = placeOf(home); this.place = { edge: h.edge, t: Math.min(0.92, Math.max(0.08, h.t + ((idx % 3) - 1) * 0.12)) };
@@ -49,7 +54,9 @@ export class Agent implements Endpoint {
   say(d: Draft) { const m = this.bus.send(this.id, d); if (d.topic !== 'heartbeat') { this.hist.sent.push(m.id); if (this.hist.sent.length > 60) this.hist.sent.shift(); } return m; }
   decide(kind: string, why: string, options: Decision['options']) { this.decision = { tick: this.w.tick, kind, why, options }; this.decisions.push(this.decision); if (this.decisions.length > 30) this.decisions.shift(); this.w.emit('decision', { kind, why, options: options.slice(0, 5) }, this.id); }
   factor = (e: number) => { if (!this.flags.learning) return 1; const E = city.edges[e], N = city.nodes[E.a]; return this.delay[(N.x > riverX(N.z) ? 3 : 0) + Math.min(2, Math.floor(N.r / 4))]; };
-  route(to: Place, from: Place = this.place): Plan | null { return plan(from, to, SPEC[this.role].speed, this.limit, this.roads, this.factor, this.flags.learning ? e => (this.fails.get(`road-${e}`) ?? 0) > this.w.tick : undefined); }
+  route(to: Place, from: Place = this.place): Plan | null { return plan(from, to, SPEC[this.role].speed, this.limit, this.roads, this.factor, this.flags.learning ? e => (this.fails.get(`road-${e}`) ?? 0) > this.w.tick : undefined, this.w.traffic && from === this.place ? this.turnCost() : undefined); }
+  /** Going round the block beats turning in the road, above all when somebody is parked opposite. */
+  private turnCost(): [number, number] { const L = this.legs[0], moving = L && this.speed > 1, k = moving ? 25 : this.w.traffic!.canTurn(this, -this.dir) ? 7 : 90; return this.dir > 0 ? [k, 0] : [0, k]; }
 
   /* ---------- perception ---------- */
   sense() {
@@ -176,11 +183,11 @@ export class Agent implements Endpoint {
     }
   }
   /* ---------- movement ---------- */
-  go(to: Place): boolean { const p = this.route(to); if (!p) return false; this.legs = p.legs; this.dest = to; this.state = this.aboard.length ? 'TRANSPORTING' : 'TRAVELLING'; this.legStart = this.w.tick; return true; }
+  go(to: Place): boolean { const p = this.route(to); if (!p) return false; this.legs = p.legs; this.dest = to; this.slot = null; this.state = this.aboard.length ? 'TRANSPORTING' : 'TRAVELLING'; this.legStart = this.w.tick; return true; }
   replan(why: string) {
     if (!this.dest || !this.legs.length) return; this.w.emit('replan', { why }, this.id); this.state = 'REPLANNING'; this.thought = `Replanning: ${why}`;
     const p = this.route(this.dest);
-    if (p) { this.legs = p.legs; this.state = this.aboard.length ? 'TRANSPORTING' : 'TRAVELLING'; this.legStart = this.w.tick; this.stuck = 0; return; }
+    if (p) { this.legs = p.legs; this.slot = null; this.state = this.aboard.length ? 'TRANSPORTING' : 'TRAVELLING'; this.legStart = this.w.tick; this.stuck = 0; return; }
     this.legs = []; if (this.w.tick - this.asked > 100) { this.asked = this.w.tick; const d = [...this.peers].find(([, p]) => p.role === 'drone' && p.state !== 'FAILED'); if (d) this.say({ performative: 'query-ref', topic: 'roads.status', to: [d[0]], content: { question: 'Which bridge is open?', from: [Math.round(this.x), Math.round(this.z)] } }); }
     if (this.aboard.length) { this.stuck = this.w.tick + 60; } else this.fail('no passable route left');
   }
@@ -188,19 +195,38 @@ export class Agent implements Endpoint {
   private move() {
     if (this.stuck && this.w.tick >= this.stuck) { this.stuck = 0; if (this.dest && !this.legs.length) { const p = this.route(this.dest) ?? (this.role !== 'boat' ? null : this.route(placeOf('shelterE'))); if (p) this.legs = p.legs; else this.stuck = this.w.tick + 60; } }
     if (!this.legs.length) { this.speed *= 0.8; return; }
+    if (this.w.traffic && !this.steer()) return;
     const L = this.legs[0], E = city.edges[L.edge], w = this.w; const local = w.water.depth(this.x, this.z);
     if (this.limit < 10 && local > 1.9 && !E.bridge) { this.w.emit('vehicle_lost', { depth: +local.toFixed(2) }, this.id); this.disable('swamped by floodwater'); return; }
     if (this.place.edge !== L.edge || Math.abs(this.place.t - L.from) < 1e-6) {
       if (this.blockedAhead(L.edge) && this.place.edge !== L.edge) { this.sense(); if (this.flags.learning) this.fails.set(`road-${L.edge}`, w.tick + 400); this.replan(`${E.name} is ${w.roads[L.edge].collapsed ? 'collapsed' : 'under ' + w.roads[L.edge].depth.toFixed(1) + ' m of water'}`); return; }
+      if (w.traffic && this.place.edge !== L.edge) { this.dir = Math.sign(L.to - L.from) || 1; this.lat = this.want = w.traffic.enter(this, L.edge, L.from, this.dir); }
       this.legStart = w.tick; this.place = { edge: L.edge, t: L.from };
     }
-    const S = SPEC[this.role]; let v = S.speed; if (this.role === 'boat') v = local > 0.35 ? 10 : S.speed; else v *= Math.max(0.28, 1 - 0.75 * Math.min(1, local / this.limit)); v *= 0.96;
+    const S = SPEC[this.role]; let v = S.speed; if (this.role === 'boat') v = local > 0.35 ? 10 : S.speed; else v *= Math.max(0.28, 1 - 0.75 * Math.min(1, local / this.limit)); v *= 0.96; if (w.traffic) { v = w.traffic.allow(this, Math.min(v, this.speed + 0.9), w.tick); w.traffic.shift(this); if (v <= 0) { this.speed = 0; return; } }
     const dir = Math.sign(L.to - L.from), step = v / TPS / E.len, nt = this.place.t + dir * step; this.speed = v; this.fuel = Math.max(0.02, this.fuel - v / TPS / S.range); this.dist += v / TPS;
-    const reach = dir > 0 ? nt >= L.to : nt <= L.to; this.place.t = reach ? L.to : nt; const p = edgePoint(L.edge, this.place.t); this.heading = Math.atan2(p.x - this.x, p.z - this.z) || this.heading; this.x = p.x; this.z = p.z;
+    const reach = dir > 0 ? nt >= L.to : nt <= L.to; this.place.t = reach ? L.to : nt; const p = edgePoint(L.edge, this.place.t); this.heading = w.traffic ? this.along(L.edge, dir) : Math.atan2(p.x - this.x, p.z - this.z) || this.heading; this.x = p.x; this.z = p.z;
     if (reach) {
       if (this.flags.learning && Math.abs(L.to - L.from) > 0.5) { const N = city.nodes[E.a], k = (N.x > riverX(N.z) ? 3 : 0) + Math.min(2, Math.floor(N.r / 4)), exp = E.len / S.speed, act = (w.tick - this.legStart) / TPS; this.delay[k] = Math.min(3, Math.max(1, this.delay[k] * 0.75 + 0.25 * act / exp)); }
       this.legs.shift(); if (!this.legs.length) this.onReached();
     }
+  }
+  along(edge: number, dir: number) { const E = city.edges[edge], A = city.nodes[E.a], B = city.nodes[E.b]; return Math.atan2((B.x - A.x) * dir, (B.z - A.z) * dir); }
+  /** Turn round only when the other side is free, and pick a kerb slot once the destination street is reached. */
+  private steer(): boolean {
+    const T = this.w.traffic!, L = this.legs[0], same = this.place.edge === L.edge; let dir = Math.sign(L.to - L.from) || this.dir;
+    if (this.turning > 0) { this.turning--; this.speed = 0; return false; }
+    if (this.slot && this.parkAt === L.edge && this.w.tick % 5 === 0 && T.stolen(this)) this.slot = null;
+    if (this.legs.length === 1 && (!this.slot || this.parkAt !== L.edge)) {
+      const len = city.edges[L.edge].len, s = (same ? this.place.t : L.from) * len, goal = L.to * len; let c = T.park(this, L.edge, goal, s, dir);
+      if (c === null) { c = T.park(this, L.edge, goal, s, -dir, false); if (c !== null) dir = -dir; }
+      if (c === null) for (const n of [city.edges[L.edge].a, city.edges[L.edge].b]) for (const q of adj[n]) { // street full: use the next one
+        if (c !== null || q.edge === L.edge || city.edges[q.edge].bridge || this.roads.get(q.edge)?.blocked) continue; const Q = city.edges[q.edge], out = Q.a === n ? 1 : -1, z = T.park(this, q.edge, out > 0 ? 20 : Q.len - 20, out > 0 ? 0 : Q.len, out); if (z === null) continue; const p = this.route({ edge: q.edge, t: z / Q.len }); if (p && p.legs.length > 1) { this.legs = p.legs; return true; }
+      }
+      if (c !== null) { L.from = s / len; L.to = c / len; this.slot = { edge: L.edge, s: c, dir }; this.parkAt = L.edge; if (Math.abs(c - s) < 0.7 && same) { this.legs = []; this.onReached(); return false; } dir = Math.sign(L.to - L.from) || dir; if (this.slot) this.slot.dir = dir; }
+    }
+    if (same && dir !== this.dir) { if (!T.canTurn(this, dir) && ++this.hold < 70) { this.speed = 0; return false; } this.hold = 0; this.dir = dir; this.lat = -this.lat; this.heading = this.along(L.edge, dir); this.turning = 9; this.speed = 0; return false; }
+    this.dir = dir; return true;
   }
   /* ---------- acting ---------- */
   private em() { return this.w.emergencies.find(e => e.id === this.job?.em); }
@@ -262,7 +288,9 @@ export class Agent implements Endpoint {
         this.thought = `Repairing switchgear, ${Math.round(100 * el / 45)}%`; if (el >= 45) { this.cargo.parts--; const ids = w.emergencies.filter(q => !q.resolved && ['substation', 'pump', 'hospital_fuel', 'tower_fuel'].includes(q.kind)).map(q => q.id); w.restoreSubstation(this.id); this.say({ performative: 'inform', topic: 'infra.power', content: { restored: 'substation', closedAll: ids } }); this.finish(); } return;
       }
       case 'power_pump': { this.thought = `Wiring mobile generator, ${Math.round(100 * el / 22)}%`; if (el >= 22) { this.cargo.parts--; const p = w.pumps.find(q => q.key === e.asset)!; p.on = true; p.local = true; w.emit('restored', { asset: p.key }, this.id); w.resolve(e, this.id); this.finish(); } return; }
-      case 'clear_road': { this.thought = `Rebuilding ${city.edges[e.ref!].name}, ${Math.round(100 * el / 35)}%`; if (el >= 35) { this.cargo.parts--; const r = w.roads[e.ref!]; r.collapsed = false; r.integrity = 1.4; w.emit('restored', { asset: city.edges[e.ref!].name }, this.id); w.resolve(e, this.id); this.finish(); this.sense(); } return; }
+      case 'clear_road': { e.progress = Math.min(1, el / 35); this.thought = `Rebuilding ${city.edges[e.ref!].name}, ${Math.round(100 * el / 35)}%`; if (el >= 35) { this.cargo.parts--; const r = w.roads[e.ref!]; r.collapsed = false; r.integrity = 1.4; w.emit('restored', { asset: city.edges[e.ref!].name }, this.id); w.resolve(e, this.id); this.finish(); this.sense(); } return; }
+      case 'rebuild': { e.progress = Math.min(1, (e.progress ?? 0) + dt / 20); this.thought = `Rebuilding on ${city.edges[e.edge].name}, ${Math.round(100 * e.progress)}%`; if (e.progress >= 1) { w.raise(e.building!, this.id); w.resolve(e, this.id); this.finish(); } return; }
+      case 'recover_unit': { e.progress = Math.min(1, el / 10); this.thought = `Repairing ${e.asset}, ${Math.round(100 * e.progress)}%`; if (el >= 10) { w.fixed.push(e.asset!); w.resolve(e, this.id); this.finish(); } return; }
       case 'refuel_hospital': { this.thought = 'Fuelling hospital generators'; if (el >= 8) { this.cargo.fuel--; w.hospital.fuel += 300; w.emit('restored', { asset: 'hospital generator' }, this.id); this.infra.hospitalFuel = w.hospital.fuel; this.finish({ hospitalFuel: Math.round(w.hospital.fuel), asOf: w.tick }); } return; }
       case 'refuel_tower': { this.thought = 'Fuelling the radio tower'; if (el >= 8) { this.cargo.fuel--; w.tower.battery += 330; if (!w.tower.up) { w.tower.up = true; w.emit('restored', { asset: 'radio tower' }, this.id); } this.finish({ towerFuel: Math.round(w.tower.battery), asOf: w.tick }); } return; }
     }
@@ -292,9 +320,12 @@ export class Agent implements Endpoint {
   }
   disable(why: string) {
     if (!this.alive) return; this.alive = false; this.state = 'FAILED'; this.legs = []; this.thought = why; this.w.emit('agent_failed', { why, task: this.job?.task }, this.id);
-    if (this.aboard.length) { this.aboard.forEach(p => { if (p.state === 'aboard') p.state = 'waiting'; }); this.w.addEmergency(this.role === 'ambulance' ? 'handover' : 'flood', this.x, this.z, this.aboard, 'Passengers of a disabled unit', { edge: this.place.edge, t: this.place.t, asset: 'transfer' }); this.aboard = []; } this.job = null;
+    if (this.aboard.length) { this.aboard.forEach(p => { if (p.state === 'aboard') p.state = 'waiting'; }); this.w.addEmergency(this.role === 'ambulance' ? 'handover' : 'flood', this.x, this.z, this.aboard, 'Passengers of a disabled unit', { edge: this.place.edge, t: this.place.t, asset: 'transfer' }); this.aboard = []; } this.job = null; this.slot = null; this.speed = 0; this.downAt = this.w.tick;
+    if (this.w.live) { const k = this.lat, h = this.heading, air = this.role === 'drone' || this.role === 'commander'; this.w.addEmergency('unit', this.x - (air ? 0 : Math.cos(h) * k), this.z + (air ? 0 : Math.sin(h) * k), [], `${this.id} out of action`, { asset: this.id, ...(air ? {} : { edge: this.place.edge, t: this.place.t }) }); }
   }
-  revive() { if (this.alive) return; this.alive = true; this.state = 'IDLE'; this.thought = 'Back online'; this.inbox = []; this.w.emit('agent_revived', {}, this.id); }
+  revive(boss?: string) { if (this.alive) return; this.alive = true; this.state = 'IDLE'; this.thought = 'Back online'; this.inbox = [];
+    if (this.w.live) { this.legs = []; this.dest = undefined; this.stuck = 0; this.refuel = 0; this.fuel = Math.max(this.fuel, 0.8); this.flyTo = null; if (boss) this.boss = boss; this.heard.set(this.boss, this.w.tick); for (const e of this.w.emergencies) if (e.kind === 'unit' && e.asset === this.id) this.w.resolve(e); }
+    this.w.emit('agent_revived', {}, this.id); }
 
   /* ---------- drones ---------- */
   private drone() {
@@ -318,12 +349,16 @@ export class Agent implements Endpoint {
   }
   /* ---------- main loop ---------- */
   tick() {
-    if (!this.alive) return; const w = this.w, k = w.tick + this.idx * 2;
+    if (!this.alive) { if (this.w.traffic && this.role !== 'drone' && this.role !== 'commander') { this.want = laneOf(this.place.edge); this.w.traffic.shift(this); } return; } const w = this.w, k = w.tick + this.idx * 2;
     if (k % 5 === 0 && this.role !== 'commander') this.sense();
     if (this.inbox.length) this.receive();
     if (k % 20 === 0) this.say({ performative: 'inform', topic: 'heartbeat', content: { x: +this.x.toFixed(1), z: +this.z.toFixed(1), state: this.state, task: this.job?.task, token: this.job?.token, fuel: +this.fuel.toFixed(2), role: this.role, target: this.flyTo ? [this.flyTo.x, this.flyTo.z] : undefined, acting: this.mind ? true : undefined } });
     if (this.role === 'drone') return this.drone(); if (this.role === 'commander') { this.state = 'WORKING'; return; }
     if (this.refuel > 0) { if (w.tick >= this.refuel) { this.refuel = 0; this.fuel = 1; this.cargo.water = 90; this.state = 'IDLE'; } else { this.speed = 0; return; } }
+    if (w.live && this.aboard.length && !this.legs.length && !this.stuck && (!this.job || this.job.phase === 'carry')) { // people aboard always come first, even if the job was cancelled
+      this.job ??= { token: 0, kind: this.role === 'ambulance' ? 'medical' : 'rescue', phase: 'carry', promised: 0, start: w.tick, priority: 1, boss: this.boss }; this.from ??= w.emergencies[0]; const to = this.role === 'ambulance' ? this.care() : this.landing(); this.thought = `Taking ${this.aboard.length} to safety`; if (!this.go(to)) { this.dest = to; this.stuck = w.tick + 40; }
+    }
+    if (w.traffic && !this.legs.length) { this.want = laneOf(this.place.edge); w.traffic.shift(this); }
     if (this.legs.length || this.stuck) this.move(); else { this.speed = 0; if (this.job && this.state === 'WORKING') this.work(); }
     if (!this.alive) return;
     if (this.state === 'BIDDING' && !this.job && k % 40 === 0) this.state = 'IDLE';
@@ -331,7 +366,7 @@ export class Agent implements Endpoint {
       if (this.fuel < 0.35) { this.refuel = -1; if (!this.go(placeOf(this.home))) this.refuel = 0; else this.thought = 'Returning to refuel'; }
       else if (this.role === 'boat' && w.t > 40 && Math.hypot(this.x - 330, this.z + 130) > 260) { this.thought = 'Staging near the flood basin'; this.go({ edge: facility('firestation').edge, t: 0.3 + 0.2 * (this.idx % 3) }); this.state = 'IDLE'; }
       else if (this.role === 'logistics' && this.cargo.fuel < 1 && w.stock.fuel > 0) { const d = placeOf('depot'); if (Math.hypot(edgePoint(d.edge, d.t).x - this.x, edgePoint(d.edge, d.t).z - this.z) < 25) { w.stock.fuel--; this.cargo.fuel = 1; w.emit('stock', { ...w.stock }, this.id); } else { this.thought = 'Returning to reload'; this.go(d); this.state = 'IDLE'; } }
-      else { this.counterOffer(); if (w.cfg.scenario && w.cfg.scenario !== 'dam' && !this.job) { const h = placeOf(this.home), p = edgePoint(h.edge, h.t); if (Math.hypot(p.x - this.x, p.z - this.z) > 60) { this.go({ edge: h.edge, t: Math.min(0.92, Math.max(0.08, h.t + ((this.idx % 3) - 1) * 0.12)) }); this.state = 'IDLE'; this.thought = 'Heading back to station'; } else this.thought = 'Ready at station'; } }
+      else { this.counterOffer(); if (w.cfg.scenario && (w.cfg.scenario !== 'dam' || w.breached && w.water.drain > 0) && !this.job) { const h = placeOf(this.home), p = edgePoint(h.edge, h.t); if (Math.hypot(p.x - this.x, p.z - this.z) > 60) { this.go({ edge: h.edge, t: Math.min(0.92, Math.max(0.08, h.t + ((this.idx % 3) - 1) * 0.12)) }); this.state = 'IDLE'; this.thought = 'Heading back to station'; } else this.thought = 'Ready at station'; } }
     }
     if (this.refuel < 0 && !this.legs.length) { this.refuel = w.tick + 100; this.state = 'REFUELLING'; }
   }

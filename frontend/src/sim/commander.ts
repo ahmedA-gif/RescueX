@@ -8,7 +8,7 @@ import { PARAMS } from './world';
 import type { Bid, Message, Role, Task, TaskKind } from './types';
 import { TPS } from './types';
 
-const KIND: Record<EmBelief['kind'], TaskKind> = { flood: 'rescue', medical: 'medical', handover: 'medical', fire: 'extinguish', substation: 'repair_substation', pump: 'power_pump', road: 'clear_road', hospital_fuel: 'refuel_hospital', tower_fuel: 'refuel_tower', rubble: 'dig' };
+const KIND: Record<EmBelief['kind'], TaskKind> = { flood: 'rescue', medical: 'medical', handover: 'medical', fire: 'extinguish', substation: 'repair_substation', pump: 'power_pump', road: 'clear_road', hospital_fuel: 'refuel_hospital', tower_fuel: 'refuel_tower', rubble: 'dig', rebuild: 'rebuild', unit: 'recover_unit' };
 /** Infrastructure dependency graph: which services fail when an asset fails. Weights are the share of critical service lost. */
 export const INFRA: Record<string, { to: string; w: number }[]> = {
   substation: [{ to: 'pumpA', w: 0.2 }, { to: 'pumpB', w: 0.2 }, { to: 'hospital', w: 0.3 }, { to: 'tower', w: 0.15 }, { to: 'east homes', w: 0.15 }],
@@ -25,6 +25,7 @@ export class CommanderMind {
     if (old) { // Rebuild the board from what this agent itself heard; unknown work will be reported again.
       this.n = old.n; this.a = old.a + 1; this.tok = old.tok + 1000; this.reported = old.reported; this.fuelAt = old.fuelAt; this.mainsOff = old.mainsOff; this.trust = new Map(old.trust);
       this.tasks = old.tasks.filter(t => me.knownTasks.has(t.id) || t.status === 'open' || t.status === 'auction'); this.tasks.forEach(t => { if (t.status === 'auction') { t.status = 'open'; t.bids = []; } });
+      if (me.w.live) for (const t of this.tasks) if (!me.ems.has(t.emergency) && old.me.ems.has(t.emergency)) me.ems.set(t.emergency, { ...old.me.ems.get(t.emergency)! });
     }
   }
   get w() { return this.me.w; }
@@ -33,8 +34,8 @@ export class CommanderMind {
   priority(t: Task, b: EmBelief) {
     const P = this.me.W.priority, age = (this.w.tick - t.created) / TPS;
     const lives = b.kind === 'hospital_fuel' ? 1 : Math.min(1, (b.people + 0.8 * b.injured) / 7) * (0.5 + 0.5 * b.confidence);
-    const urgency = b.kind === 'hospital_fuel' ? 1 - Math.min(1, this.left('hospital') / 230) : b.kind === 'tower_fuel' ? 1 - Math.min(1, this.left('tower') / 200) : { flood: 0.65, medical: 0.8, handover: 0.6, fire: 0.85, rubble: 0.85, substation: 0.6, pump: 0.75, road: 0.2 }[b.kind as string] ?? 0.3;
-    const cascade = b.asset && b.asset !== 'transfer' ? cascadeOf(b.asset) * (b.kind === 'fire' ? 0.9 : 1) : b.kind === 'road' ? (city.edges[b.ref!]?.bridge ? 0.4 : 0.12) : b.kind === 'fire' ? 0.25 : 0.05;
+    const urgency = b.kind === 'hospital_fuel' ? 1 - Math.min(1, this.left('hospital') / 230) : b.kind === 'tower_fuel' ? 1 - Math.min(1, this.left('tower') / 200) : { flood: 0.65, medical: 0.8, handover: 0.6, fire: 0.85, rubble: 0.85, substation: 0.6, pump: 0.75, road: 0.2, unit: 0.7, rebuild: 0.05 }[b.kind as string] ?? 0.3;
+    const cascade = b.kind === 'unit' ? 0.3 : b.asset && b.asset !== 'transfer' ? cascadeOf(b.asset) * (b.kind === 'fire' ? 0.9 : 1) : b.kind === 'road' ? (city.edges[b.ref!]?.bridge ? 0.4 : 0.12) : b.kind === 'fire' ? 0.25 : 0.05;
     t.terms = { lives: P.lives * lives, urgency: P.urgency * urgency, cascade: P.cascade * cascade, waiting: P.waiting * Math.min(1, age / 180), advice: t.boost, ...(t.slot ? { support: -0.12 - 0.05 * t.slot } : {}) };
     return Math.min(1.2, Object.values(t.terms).reduce((a, x) => a + x, 0));
   }
@@ -73,7 +74,7 @@ export class CommanderMind {
   private close(t: Task, why: string) { if (t.lease) this.me.say({ performative: 'cancel', topic: 'task.status', to: [t.lease.agent], content: { taskId: t.id, token: t.lease.token, reason: why } }); t.status = 'done'; t.done = this.w.tick; t.lease = undefined; if (['blaze', 'dig', 'triage'].includes(t.kind)) this.w.emit('support_stood_down', { task: t.id, kind: t.kind }); else this.w.emit('task_completed', { task: t.id, kind: t.kind, by: why }); }
   private report(b: EmBelief, m: Message, claimed?: string) {
     const w = this.w; if (!this.reported.has(b.id)) { this.reported.add(b.id); w.emit('emergency_reported', { id: b.id, by: m.sender, kind: b.kind }, this.me.id); if (b.kind === 'substation') { this.mainsOff = w.tick; this.fuelAt.hospital = { v: PARAMS.hospitalFuel, tick: w.tick }; this.fuelAt.tower = { v: PARAMS.towerBattery, tick: w.tick }; } }
-    if (this.tasks.some(t => t.emergency === b.id && t.status !== 'done')) return; if (b.kind === 'road' && !city.edges[b.ref!].bridge && this.tasks.filter(t => t.kind === 'clear_road' && t.status !== 'done').length > 3) return;
+    if (this.tasks.some(t => t.emergency === b.id && t.status !== 'done')) return; if (!w.live && b.kind === 'road' && !city.edges[b.ref!].bridge && this.tasks.filter(t => t.kind === 'clear_road' && t.status !== 'done').length > 3) return;
     if (this.me.ems.get(b.id)?.closed) return;
     if (b.rapid && (b.kind === 'fire' || b.kind === 'rubble')) { // major incident: ask for crews and ambulances together, each as its own auction
       const main: TaskKind = b.kind === 'fire' ? 'blaze' : 'dig'; for (let i = 0; i <= b.rapid; i++) this.create(b, main, i); if (!b.asset) for (let i = 0; i < b.rapid; i++) this.create(b, 'triage', i); return;
@@ -84,14 +85,35 @@ export class CommanderMind {
   private create(b: EmBelief, kind = KIND[b.kind], slot = 0) { const t: Task = { ...(slot ? { slot } : {}), id: `task-${String(++this.n).padStart(3, '0')}`, emergency: b.id, kind, status: 'open', priority: 0, terms: {}, created: this.w.tick, attempts: 0, retryAt: 0, bids: [], excluded: {}, boost: 0 }; this.tasks.push(t); t.priority = this.priority(t, b); this.w.emit('task_created', { task: t.id, kind: t.kind, em: b.id, priority: +t.priority.toFixed(2) }, this.me.id); return t; }
   private units(kind: TaskKind) { const out: string[] = []; for (const [id, p] of this.me.peers) if (CAP[kind][p.role] && this.status.get(id) !== 'failed') out.push(id); return out.sort(); }
 
+  /** A unit is out: put its repair up for auction like any other job. */
+  down(id: string) { const e = this.w.emergencies.find(q => q.kind === 'unit' && q.asset === id && !q.resolved); if (!e || !this.w.live) return; const b = emBelief(e, 0.95, this.w.tick); this.me.ems.set(e.id, b); this.report(b, { sender: this.me.id } as Message); }
+  /** Give the whole board back when the commander returns, or hand it over with what the acting commander knows. */
+  adopt(old: CommanderMind) { this.tasks = old.tasks; this.status = new Map(old.status); this.busy = old.busy; this.verifying = old.verifying; this.lostFrom = old.lostFrom; this.conflictOpen = old.conflictOpen; this.asked = old.asked; for (const [k, v] of old.me.ems) this.me.ems.set(k, { ...v }); for (const [k, v] of old.me.roads) this.me.roads.set(k, v); for (const [k, v] of old.me.peers) if (k !== this.me.id) { this.me.peers.set(k, v); this.me.heard.set(k, this.w.tick); } }
+  private asked = new Map<Role, number>(); helpers = 0;
+  /** More work than crews: ask the next city for the kind of crew that is short. */
+  private mutualAid(open: Task[]) {
+    const w = this.w, me = this.me, MAX: Partial<Record<Role, number>> = { fire: 2, ambulance: 2, engineer: 2, boat: 1, logistics: 1 };
+    for (const role of ['fire', 'ambulance', 'engineer', 'boat', 'logistics'] as Role[]) {
+      const waiting = open.filter(t => !t.lease && (CAP[t.kind][role] ?? 0) >= 0.9 && w.tick - t.created > 110), n = this.asked.get(role) ?? 0; if (!waiting.length || n >= MAX[role]!) continue;
+      const crews = [...me.peers].filter(([id, p]) => p.role === role && this.status.get(id) !== 'failed'); if (crews.some(([, p]) => p.state === 'IDLE' || p.state === 'BIDDING') || (crews.length && waiting.length < 2 && w.tick - waiting[0].created < 300)) continue;
+      const t = waiting.sort((a, b) => b.priority - a.priority)[0], b = me.ems.get(t.emergency)!, k = Math.min(MAX[role]! - n, waiting.length > 2 ? 2 : 1); this.asked.set(role, n + k);
+      me.say({ performative: 'request', topic: 'resources', to: ['emergency-line'], content: { mutualAid: role, count: k, why: `${waiting.length} job${waiting.length > 1 ? 's' : ''} waiting and no ${role} crew free` } });
+      me.decide('mutual aid', `${waiting.length} waiting, no ${role} crew free`, [{ label: `ask for ${k} ${role}`, score: t.priority, chosen: true }, { label: 'wait', score: t.priority * 0.5 }]); w.emit('mutual_aid', { role, count: k }, me.id); for (let i = 0; i < k; i++) w.aid.push({ at: w.tick + 60 + i * 35, role, edge: b.edge, t: b.t });
+    }
+  }
+  /** Called when a backup crew has gone home, so it can be asked for again. */
+  released(role: Role) { this.asked.set(role, Math.max(0, (this.asked.get(role) ?? 0) - 1)); }
+
   tick() {
     const me = this.me, w = this.w; if (w.tick % 5) return; this.health();
     const open = this.tasks.filter(t => t.status !== 'done' && t.status !== 'failed');
     for (const t of open) { const b = me.ems.get(t.emergency); if (!b) continue; if (b.closed && !(t.kind === 'triage' && (t.lease || b.hold))) { this.close(t, 'emergency already resolved'); continue; } t.priority = this.priority(t, b); if (t.lease && w.tick > t.lease.expires) { w.emit('lease_expired', { task: t.id, agent: t.lease.agent }, me.id); this.lostFrom.set(t.id, t.lease.agent); t.lease = undefined; t.status = 'open'; t.retryAt = 0; } }
     // Repeat supply runs while mains power is off.
     if (this.mainsOff) for (const [k, kind] of [['hospital', 'hospital_fuel'], ['tower', 'tower_fuel']] as const) { if (this.left(k) > 130) continue; const b = [...me.ems.values()].find(e => e.kind === kind && !e.closed); if (b && !this.tasks.some(t => t.emergency === b.id && t.status !== 'done')) this.create(b); }
-    if (w.tick % 20 === 0) this.verify(open);
-    const wait = open.filter(t => t.status === 'open' && t.retryAt <= w.tick);
+    if (w.tick % 20 === 0) this.verify(open); if (w.live && w.tick % 25 === 0) this.mutualAid(open);
+    const wait = open.filter(t => t.status === 'open' && t.retryAt <= w.tick && me.ems.has(t.emergency));
+    // Audit the board: an open incident that nobody holds a task for goes back on it.
+    if (w.live && w.tick % 50 === 0) for (const b of [...me.ems.values()]) if (!b.closed && !['hospital_fuel', 'tower_fuel'].includes(b.kind) && !this.tasks.some(t => t.emergency === b.id && t.status !== 'done')) { const e = w.emergencies.find(q => q.id === b.id); if (e?.resolved) b.closed = true; else this.report(b, { sender: me.id } as Message); }
     if (!w.cfg.flags.negotiation) return this.nearest(wait);
     for (const t of open) if (t.status === 'auction' && (w.tick >= t.deadline! || t.bids.length >= this.units(t.kind).length)) this.settle(t);
     wait.sort((a, b) => b.priority - a.priority); let live = open.filter(t => t.status === 'auction').length;
@@ -145,13 +167,13 @@ export class CommanderMind {
   private health() {
     const me = this.me, w = this.w, slow = !w.cfg.flags.perfectComms && (me.peers.size > 0) && (this.mainsOff && this.left('tower') <= 0 || w.jam) ? 70 : 0; if (w.tick - this.started < 60) return;
     for (const [id] of me.peers) {
-      if (id === me.id) continue; const quiet = w.tick - (me.heard.get(id) ?? 0), s = this.status.get(id) ?? 'ok';
+      if (id === me.id) continue; if (w.traffic?.units.some(u => u.id === id && u.away)) { me.peers.delete(id); continue; } const quiet = w.tick - (me.heard.get(id) ?? 0), s = this.status.get(id) ?? 'ok';
       if (s === 'ok' && quiet > 62 + slow) { this.status.set(id, 'suspect'); w.emit('agent_suspect', { quiet: quiet / TPS }, id); me.say({ performative: 'query-if', topic: 'command', to: [id], content: { question: 'Are you still active?', silentFor: quiet / TPS } }); }
       else if (s === 'suspect' && quiet < 40) this.status.set(id, 'ok');
       else if (s === 'suspect' && quiet > 105 + slow * 1.6) {
         this.status.set(id, 'failed'); const real = !w.cfg || !(me.bus.eps.get(id)?.alive); w.emit('failure_declared', { agent: id, correct: real, quiet: quiet / TPS }, me.id);
         for (const t of this.tasks) if (t.lease?.agent === id && t.status !== 'done') { this.lostFrom.set(t.id, id); t.lease = undefined; t.status = 'open'; t.retryAt = 0; t.attempts = 0; w.emit('task_released', { task: t.id, from: id }, me.id); }
-        me.say({ performative: 'inform', topic: 'command', content: { agentDown: id, note: 'its tasks return to auction' } });
+        me.say({ performative: 'inform', topic: 'command', content: { agentDown: id, note: 'its tasks return to auction' } }); if (real) this.down(id);
       }
     }
   }

@@ -6,7 +6,7 @@ export interface Place { edge: number; t: number }
 export interface Plan { legs: Leg[]; cost: number; edges: number[] }
 export const legLen = (l: Leg) => Math.abs(l.to - l.from) * city.edges[l.edge].len;
 
-export function plan(from: Place, to: Place, speed: number, limit: number, beliefs: Map<number, RoadBelief>, factor: (e: number) => number, ban?: (e: number) => boolean): Plan | null {
+export function plan(from: Place, to: Place, speed: number, limit: number, beliefs: Map<number, RoadBelief>, factor: (e: number) => number, ban?: (e: number) => boolean, /** Extra seconds for leaving towards the start or the end of the street, when that means turning round. */ turn: [number, number] = [0, 0]): Plan | null {
   const { nodes, edges } = city, amph = limit > 10;
   const cost = (e: number, frac: number, first = false) => {
     const b = beliefs.get(e); let k = factor(e);
@@ -22,7 +22,7 @@ export function plan(from: Place, to: Place, speed: number, limit: number, belie
   const goal = edgePoint(to.edge, to.t), G = edges[to.edge], F = edges[from.edge];
   const h = (n: number) => Math.hypot(nodes[n].x - goal.x, nodes[n].z - goal.z) / speed; // admissible: factors never drop below 1
   const g = new Float64Array(nodes.length).fill(Infinity), prev = new Int32Array(nodes.length).fill(-1), pe = new Int32Array(nodes.length).fill(-1), done = new Uint8Array(nodes.length);
-  g[F.a] = cost(from.edge, from.t, true); g[F.b] = cost(from.edge, 1 - from.t, true);
+  g[F.a] = cost(from.edge, from.t, true) + turn[0]; g[F.b] = cost(from.edge, 1 - from.t, true) + turn[1];
   const endA = cost(to.edge, to.t), endB = cost(to.edge, 1 - to.t);
   let best = Infinity, bn = -1;
   for (;;) {

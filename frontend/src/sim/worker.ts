@@ -4,16 +4,16 @@ import type { Command, Message, SimConfig, SimEvent, Weights } from './types';
 import { TPS } from './types';
 
 export type ToWorker = { type: 'init'; cfg: SimConfig; weights: Weights } | { type: 'play'; on: boolean } | { type: 'speed'; v: number } | { type: 'command'; c: Command } | { type: 'watch'; id: string | null } | { type: 'skip'; to: number } | { type: 'log' } | { type: 'compare'; cfg: SimConfig; weights: Weights; script: { tick: number; c: Command }[] };
-let sim: Sim | null = null, playing = false, speed = 4, acc = 0, last = 0, watch: string | null = null, li = 0, mi = 0, sent = 0, waterAt = -99, done = false;
+let sim: Sim | null = null, playing = false, speed = 4, acc = 0, last = 0, watch: string | null = null, li = 0, mi = 0, sent = 0, waterAt = -99, done = false, beat = 0;
 const QUIET = new Set(['message', 'message_delivered', 'audit', 'eta_checked', 'stock', 'bid', 'people_at_risk']);
 const post = (m: any, t: Transferable[] = []) => (self as any).postMessage(m, t);
 
 function flush(force = false) {
-  if (!sim) return; const w = sim.world, events: SimEvent[] = [], messages: Message[] = [];
+  if (!sim) return; const full = force || sim.ended || ++beat % 4 === 0; /* the figures change slowly, so they go with every fourth picture */ const w = sim.world, events: SimEvent[] = [], messages: Message[] = [];
   for (; li < w.log.length; li++) if (!QUIET.has(w.log[li].type)) events.push(w.log[li]);
   // Hold the newest messages for a moment so their delivery result is known when they are shown.
   for (; mi < sim.bus.all.length && (force || sim.ended || sim.bus.all[mi].tick < w.tick - 3); mi++) if (sim.bus.all[mi].topic !== 'heartbeat') messages.push(sim.bus.all[mi]);
-  post({ type: 'state', snap: sim.snapshot(), events, messages, metrics: sim.metrics(), agentMetrics: sim.agentMetrics(), mind: watch ? sim.mindOf(watch) : null });
+  post({ type: 'state', snap: sim.snapshot(), events, messages, ...(full ? { metrics: sim.metrics(), agentMetrics: sim.agentMetrics() } : {}), mind: watch && full ? sim.mindOf(watch) : null });
   if (force || w.tick - waterAt >= 5) { waterAt = w.tick; const h = w.water.h.slice(), b = w.water.b.slice(), s = w.water.speed.slice(); post({ type: 'water', tick: w.tick, h, b, s }, [h.buffer, b.buffer, s.buffer]); }
   if (sim.ended && !done) { done = true; playing = false; post({ type: 'done', cfg: sim.cfg, metrics: sim.metrics(), agentMetrics: sim.agentMetrics(), failures: w.log.filter(e => e.type === 'agent_failed').map(e => ({ agent: e.agent, t: e.tick / TPS, why: e.data.why })) }); }
 }

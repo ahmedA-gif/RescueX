@@ -11,14 +11,14 @@ export interface Message {
   content: Record<string, any>;
   delivery: { status: 'pending' | 'delivered' | 'partial' | 'lost'; delayTicks: number; attempts: number; lostTo: string[]; relay?: string };
 }
-export type TaskKind = 'rescue' | 'medical' | 'extinguish' | 'repair_substation' | 'power_pump' | 'clear_road' | 'refuel_hospital' | 'refuel_tower' | 'blaze' | 'dig' | 'triage';
-export type EmergencyKind = 'rubble' | 'flood' | 'medical' | 'handover' | 'fire' | 'substation' | 'pump' | 'road' | 'hospital_fuel' | 'tower_fuel';
+export type TaskKind = 'rescue' | 'medical' | 'extinguish' | 'repair_substation' | 'power_pump' | 'clear_road' | 'refuel_hospital' | 'refuel_tower' | 'blaze' | 'dig' | 'triage' | 'rebuild' | 'recover_unit';
+export type EmergencyKind = 'rubble' | 'flood' | 'medical' | 'handover' | 'fire' | 'substation' | 'pump' | 'road' | 'hospital_fuel' | 'tower_fuel' | 'rebuild' | 'unit';
 
 export interface Person { hp: number; limit: number; injured: boolean; state: 'waiting' | 'aboard' | 'safe' | 'dead'; /** Carried out of the building, waiting beside it for an ambulance. */ out?: boolean }
 export interface Emergency {
   id: string; kind: EmergencyKind; x: number; z: number; edge: number; t: number; district: number; building?: number;
   people: Person[]; occurred: number; reported?: number; arrived?: number; resolved?: number; outcome?: 'resolved' | 'lost';
-  asset?: string; ref?: number; label: string; /** Major incident: several units are sent at once. 1 = two crews and an ambulance, 2 = three crews and two ambulances. */ rapid?: number;
+  asset?: string; ref?: number; label: string; /** Major incident: several units are sent at once. 1 = two crews and an ambulance, 2 = three crews and two ambulances. */ rapid?: number; /** Share of a rebuilding job that is done. */ progress?: number;
 }
 export interface Lease { agent: string; token: number; expires: number }
 export interface Task {
