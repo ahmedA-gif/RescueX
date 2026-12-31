@@ -58,3 +58,14 @@ def test_rate_limit():
     codes = [c.post("/api/report", json={"state": {}}).status_code for _ in range(14)]
     assert codes[-1] == 429 and codes[0] == 200
     HITS.clear()
+
+
+def test_runs_with_backup_crews_are_accepted():
+    crews = [{"id": f"fire-{i}"} for i in range(20)]
+    assert c.post("/api/runs", json={**RUN, "id": "run-3", "agentMetrics": crews}).status_code == 201
+
+
+def test_every_recovery_job_has_a_role():
+    from app.main import CAN
+    for kind in ("rubble", "rebuild", "unit"):
+        assert kind in CAN["engineer"] and kind in CAN["commander"]
